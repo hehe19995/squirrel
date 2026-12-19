@@ -18,6 +18,7 @@ patch:
   switches:
     - name: ascii_punct
       states: [ ¥, $ ]
+      reset: 1    # 默认英文标点(半角);每个应用的 session 独立存开关状态
     - name: traditionalization
       states: [ 简, 繁 ]
     - name: emoji
