@@ -49,7 +49,7 @@ window
 - [x] **上一版(18:53 构建)的用户实测**：18:55 视频复核——白色跟随窗口、边缘连续已生效，但 **~14px 下陷回弹仍在**（与 6 号无关，根因是 7 号：CATransaction 被 setFrame 拆开的混合帧）。已修（`apply(frame:to:)`），19:36 构建成功，待装机复测。
 - [ ] 复测：重装后录屏，确认收起/展开全程白板顶边钉在 159 不动（可用 `vidscan`/PIL 量 top 是否恒定）。
 - [ ] 确认无回归：快速连切展开/收起、滚动深入网格后收起、弹出动画、数字导航。
-- [ ] **移除调试埋点**：`SquirrelPanel.dbg(_:)`（写 `/tmp/paneldbg.log`）+ setExpanded/assemble/tick 三处调用。
+- [x] **移除调试埋点**：`SquirrelPanel.dbg(_:)` 及 setExpanded/assemble/tick 三处调用已全部移除。
 - [ ] 直角闪帧回归确认（之前修了顺序：先布局再 setFrame + 逐帧 invalidateShadow）。
 
 ## 四、工具链
@@ -69,8 +69,8 @@ window
 - `cropzoom.swift`、`pixsample.swift`：裁剪放大 / 单点像素采样
 - 用户用 Cmd+Shift+5 或 PixPin 录屏放桌面（60fps 最好）
 
-### 调试埋点（当前在代码里）
-`SquirrelPanel.dbg()` → `/tmp/paneldbg.log`，记 setExpanded/assemble/逐 tick 几何（winF、stripWin、rootF、cvF、viewF、scrollOffset）。复现后读日志对照视频时间线。
+### 调试埋点（已移除）
+`SquirrelPanel.dbg()` → `/tmp/paneldbg.log` 曾记 setExpanded/assemble/逐 tick 几何（winF、stripWin、rootF、cvF、viewF、scrollOffset）。已删除；如再需排障，按同样格式临时加回即可。
 
 ## 五、踩坑备忘
 

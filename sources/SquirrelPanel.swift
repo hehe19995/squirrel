@@ -53,18 +53,6 @@ final class SquirrelPanel: NSPanel {
   private var selRow = 0   // 0 = strip row; 1... = grid rows
   private var selCol = 0
   private var expandTransitioning = false
-  /// TEMP DEBUG: geometry tracing for the collapse slide-in investigation.
-  static func dbg(_ msg: String) {
-    let line = String(format: "%.3f %@", CACurrentMediaTime() as CFTimeInterval, msg)
-    if let data = (line + "\n").data(using: .utf8) {
-      let url = URL(fileURLWithPath: "/tmp/paneldbg.log")
-      if let h = try? FileHandle(forWritingTo: url) {
-        h.seekToEndOfFile(); h.write(data); try? h.close()
-      } else {
-        try? data.write(to: url)
-      }
-    }
-  }
   private let expandedWidth: CGFloat = 480
   private let gridFetchCount = 120
   private let chevronSize = NSSize(width: 16, height: 16)
@@ -740,10 +728,6 @@ private extension SquirrelPanel {
           self.view.frame = NSRect(x: 0, y: 0, width: winW, height: winH)
           self.view.bounds = NSRect(origin: .zero, size: NSSize(width: winW, height: winH))
           self.view.needsDisplay = true
-          if let strip = self.stripRowView {
-            let stripInWindow = strip.convert(strip.bounds, to: nil)
-            SquirrelPanel.dbg("tick winF=\(self.frame) stripWin=\(stripInWindow) rootF=\(self.customRoot?.frame ?? .zero) cvF=\(content.frame) viewF=\(self.view.frame) scroll=\(self.scrollOffset)")
-          }
         }
       }
     } else {
@@ -1414,10 +1398,6 @@ extension SquirrelPanel {
       gridRowViews = []
     }
     refreshGridSelection()   // single source of truth for pills + external digit labels
-    if let strip = stripRowView {
-      let stripInWindow = strip.convert(strip.bounds, to: nil)
-      SquirrelPanel.dbg("assemble exp=\(expanded) trans=\(transition) stripWin=\(stripInWindow) stripF=\(strip.frame) rootF=\(root.frame) scroll=\(scrollOffset) winF=\(frame)")
-    }
 
     // FLIP: slide each strip cell (AND its digit label — they move as one unit) from
     // its previous position to the new one. Edge guard: a cell whose slide path ends
@@ -1458,7 +1438,6 @@ extension SquirrelPanel {
     scrollOffset = 0
     gridGeneration += 1
     expandTransitioning = true
-    SquirrelPanel.dbg("setExpanded(\(on)) winF=\(frame)")
     update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates,
            comments: comments, labels: labels, highlighted: index, page: page, lastPage: lastPage, update: false)
   }
