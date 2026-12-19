@@ -44,6 +44,8 @@
 
 ### 开发说明
 
+- 调试埋点:`SquirrelPanel.dbg()` 向 `/tmp/paneldbg.log` 写逐 tick 几何日志
+  (setExpanded/assemble/winF/stripWin/rootF/viewF),**发布前应移除**。
 - 架构与排障手册见 [HANDOFF.md](HANDOFF.md)。
 
 ---
