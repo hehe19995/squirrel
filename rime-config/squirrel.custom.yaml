@@ -22,7 +22,7 @@ patch:
   preset_color_schemes/mojave_dark/hilited_corner_radius: 6
 
   # 全局开关:这些 option 在任一 app 切换后对所有 app 生效(默认每 app 独立 session 状态)
-  global_options: "ascii_punct"
+  global_options: "ascii_punct,traditionalization,emoji,search_single_char"
 
   # 关闭按应用自动切换输入状态(覆盖鼠须管内置 app_options 默认表)
   app_options/com.apple.Spotlight/ascii_mode: false
