@@ -55,7 +55,7 @@ window
 ## 四、工具链
 
 ### 构建/装机
-- 构建：`cd /tmp/squirrel && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make release`
+- 构建：`cd ~/Code/squirrel && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make release`
 - 装机（用户执行）：`sudo rm -rf "/Library/Input Methods/Squirrel.app" && sudo cp -R ... && killall Squirrel`
 
 ### 视频分析管线（全部在 /tmp，swift 单文件脚本直接跑）
