@@ -1,0 +1,41 @@
+# encoding: utf-8
+
+patch:
+  style/color_scheme: clean_white
+  style/color_scheme_dark: mojave_dark
+  style/font_face: 'PingFang SC'
+
+  # 面板背景纯白
+  preset_color_schemes/clean_white/back_color: 0xffffffff
+
+  # 选中候选:微信绿圆角容器 + 白色文字
+  preset_color_schemes/clean_white/hilited_candidate_back_color: 0xff76b102  # 微信绿 #02B176(ABGR)
+  preset_color_schemes/clean_white/hilited_candidate_text_color: 0xffffffff
+  preset_color_schemes/clean_white/hilited_candidate_label_color: 0xffffffff
+  preset_color_schemes/clean_white/hilited_comment_text_color: 0xffe6e6e6
+  preset_color_schemes/clean_white/hilited_corner_radius: 6
+
+  preset_color_schemes/mojave_dark/hilited_candidate_back_color: 0xff76b102  # 微信绿 #02B176
+  preset_color_schemes/mojave_dark/hilited_candidate_text_color: 0xffffffff
+  preset_color_schemes/mojave_dark/hilited_candidate_label_color: 0xffffffff
+  preset_color_schemes/mojave_dark/hilited_comment_text_color: 0xffe6e6e6
+  preset_color_schemes/mojave_dark/hilited_corner_radius: 6
+
+  # 关闭按应用自动切换输入状态(覆盖鼠须管内置 app_options 默认表)
+  app_options/com.apple.Spotlight/ascii_mode: false
+  app_options/com.alfredapp.Alfred/ascii_mode: false
+  app_options/com.runningwithcrayons.Alfred-2/ascii_mode: false
+  app_options/com.blacktree.Quicksilver/ascii_mode: false
+  app_options/com.apple.Terminal/ascii_mode: false
+  app_options/com.googlecode.iterm2/ascii_mode: false
+  app_options/org.vim.MacVim/ascii_mode: false
+  app_options/org.vim.MacVim/vim_mode: false
+  app_options/com.apple.dt.Xcode/ascii_mode: false
+  app_options/com.barebones.textwrangler/ascii_mode: false
+  app_options/com.macromates.TextMate.preview/ascii_mode: false
+  app_options/com.github.atom/ascii_mode: false
+  app_options/com.microsoft.VSCode/ascii_mode: false
+  app_options/com.sublimetext.2/ascii_mode: false
+  app_options/org.gnu.Aquamacs/ascii_mode: false
+  app_options/org.gnu.Emacs/ascii_mode: false
+  app_options/co.zeit.hyper/ascii_mode: false

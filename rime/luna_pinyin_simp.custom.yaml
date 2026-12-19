@@ -1,0 +1,13 @@
+# encoding: utf-8
+
+patch:
+  switches/+:
+    - name: emoji
+      states: [ 💀, 😄 ]
+      reset: 1
+  engine/filters/+:
+    - simplifier@emoji
+  emoji:
+    option_name: emoji
+    opencc_config: emoji.json
+    inherit_comment: false

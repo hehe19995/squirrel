@@ -1,0 +1,42 @@
+# encoding: utf-8
+
+patch:
+  # Option+Shift+. 切换中英标点(保留原 Ctrl+Shift+3)
+  key_binder/bindings/+:
+    - { when: always, accept: Alt+Shift+period, toggle: ascii_punct }
+  # 彻底禁用英文输入:switches 列表移除 ascii_mode(菜单不再显示中/西文),
+  # 所有切换键 noop(此前只覆写 Shift 导致 Caps_Lock/good_old_caps_lock 被抹掉)
+  ascii_composer:
+    good_old_caps_lock: true
+    switch_key:
+      Caps_Lock: noop
+      Shift_L: noop
+      Shift_R: noop
+      Control_L: noop
+      Control_R: noop
+      Eisu_toggle: noop
+  switches:
+    - name: ascii_punct
+      states: [ ¥, $ ]
+    - name: traditionalization
+      states: [ 简, 繁 ]
+    - name: emoji
+      states: [ 💀, 😄 ]
+      reset: 1
+    - name: full_shape
+      states: [ 半角, 全角 ]
+    - name: search_single_char
+      states: [正常, 单字]
+      abbrev: [词, 单]
+  # 模糊音与拼写纠错
+  speller/algebra/+:
+    # 前后鼻音不分（双向）
+    - derive/ing$/in/
+    - derive/in$/ing/
+    - derive/eng$/en/
+    - derive/en$/eng/
+    - derive/ang$/an/
+    - derive/an$/ang/
+    # shou / shuo 混淆（双向）
+    - derive/^shuo$/shou/
+    - derive/^shou$/shuo/
