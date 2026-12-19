@@ -99,6 +99,47 @@ final class SquirrelInputController: IMKInputController {
       }
 
       let keyCode = event.keyCode
+
+      // Expanded candidate grid: intercept arrow keys before rime consumes them.
+      // Collapsed ↓ expands; expanded arrows navigate rows/columns; ↑ on the strip row collapses.
+      if let panel = NSApp.squirrelAppDelegate.panel, panel.gridKeysActive {
+        switch keyCode {
+        case 125:  // ↓
+          if panel.expanded {
+            panel.gridKeyDown()
+          } else {
+            panel.setExpanded(true)
+          }
+          return true
+        case 126:  // ↑
+          if panel.expanded {
+            panel.gridKeyUp()
+            return true
+          }
+        case 123, 124:  // ← →
+          if panel.expanded {
+            panel.gridKeyHorizontal(left: keyCode == 123)
+            return true
+          }
+        case 36, 49:  // Return / Space commit the grid selection when one is active
+          if panel.expanded && panel.gridSelectionActive {
+            panel.commitGridSelection()
+            return true
+          }
+        case 18, 19, 20, 21, 22, 23, 25, 26, 28:  // digit keys 1-9
+          // Number labels follow the selected row: digits act on the pill's row.
+          if panel.expanded && panel.gridSelectionActive
+              && modifiers.isDisjoint(with: [.shift, .option, .control, .command]) {
+            let digitMap: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+            if let digit = digitMap[keyCode] {
+              panel.selectGridColumn(digit - 1)
+              return true
+            }
+          }
+        default:
+          break
+        }
+      }
       var keyChars = event.charactersIgnoringModifiers
       let capitalModifiers = modifiers.isSubset(of: [.shift, .capsLock])
       if let code = keyChars?.first,
@@ -125,6 +166,43 @@ final class SquirrelInputController: IMKInputController {
 
   func selectCandidate(_ index: Int) -> Bool {
     let success = rimeAPI.select_candidate_on_current_page(session, index)
+    if success {
+      rimeUpdate()
+    }
+    return success
+  }
+
+  // MARK: - Expanded candidate grid
+
+  /// Stream candidates starting at a global index without mutating the session's
+  /// page state (unlike change_page). Used to fill the expanded grid below row 1.
+  func fetchCandidates(from startIndex: Int, count: Int) -> [String] {
+    guard session != 0 else { return [] }
+    var iter = RimeCandidateListIterator()
+    var result: [String] = []
+    if rimeAPI.candidate_list_from_index(session, &iter, Int32(startIndex)) {
+      while result.count < count && rimeAPI.candidate_list_next(&iter) {
+        if let text = iter.candidate.text {
+          result.append(String(cString: text).precomposedStringWithCanonicalMapping)
+        }
+      }
+      rimeAPI.candidate_list_end(&iter)
+    }
+    return result
+  }
+
+  /// Select a candidate by its global index (across pages), for grid clicks/keys.
+  func selectGlobalCandidate(_ index: Int) -> Bool {
+    let success = rimeAPI.select_candidate(session, index)
+    if success {
+      rimeUpdate()
+    }
+    return success
+  }
+
+  /// Move the strip highlight without committing, for ←/→ on row 1.
+  func highlightCandidateOnPage(_ index: Int) -> Bool {
+    let success = rimeAPI.highlight_candidate_on_current_page(session, index)
     if success {
       rimeUpdate()
     }

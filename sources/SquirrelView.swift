@@ -32,6 +32,7 @@ final class SquirrelView: NSView {
   var canPageUp: Bool = false
   var canPageDown: Bool = false
   var highlightedPreeditRange: NSRange = .empty
+  var suppressPills: Bool = false   // expanded grid mode draws its own pills
   var separatorWidth: CGFloat = 0
   var shape = CAShapeLayer()
   private var downPath: CGPath?
@@ -156,6 +157,7 @@ final class SquirrelView: NSView {
     }
 
     containingRect = carveInset(rect: containingRect)
+    if !suppressPills {
     for i in 0..<candidateRanges.count {
       let candidate = candidateRanges[i]
       if i == hilightedIndex {
@@ -208,6 +210,7 @@ final class SquirrelView: NSView {
         }
       }
     }
+    }   // !suppressPills
 
     NSBezierPath.defaultLineWidth = 0
     backgroundPath = drawSmoothLines(rectVertex(of: backgroundRect), straightCorner: Set(), alpha: 0.3 * theme.cornerRadius, beta: 1.4 * theme.cornerRadius)
