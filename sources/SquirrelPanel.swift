@@ -1466,8 +1466,14 @@ extension SquirrelPanel {
       selRow += 1
       selCol = min(selCol, gridCells[selRow - 1].count - 1)   // columns align; clamp only for a short final row
     }
+    // One transaction: highlight migration + scroll must commit atomically —
+    // split commits can straddle a vsync and present one frame where the pill
+    // sits on a row still outside the clip (visible as the pill vanishing).
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     refreshGridSelection()
     ensureGridRowVisible(selRow)
+    CATransaction.commit()
   }
 
   func gridKeyUp() {
@@ -1484,8 +1490,11 @@ extension SquirrelPanel {
       selRow -= 1
       selCol = min(selCol, gridCells[selRow - 1].count - 1)
     }
+    CATransaction.begin()   // same atomic commit as gridKeyDown — see note there
+    CATransaction.setDisableActions(true)
     refreshGridSelection()
     ensureGridRowVisible(selRow)
+    CATransaction.commit()
   }
 
   var gridSelectionActive: Bool { selRow > 0 }
