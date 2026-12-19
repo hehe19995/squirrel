@@ -437,6 +437,16 @@ private extension SquirrelInputController {
     }
   }
 
+  /// Option names listed in `global_options` behave globally: a toggle in one
+  /// app's session is remembered and re-applied to every other app's session on
+  /// activation (each client owns a session, so switch state is per-app by default).
+  private static var globalOptionStates: [String: Bool] = [:]
+
+  private var globalOptionNames: [String] {
+    (NSApp.squirrelAppDelegate.config?.getString("global_options") ?? "")
+      .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  }
+
   func createSession() {
     let app = client?.bundleIdentifier() ?? {
       SquirrelInputController.unknownAppCnt &+= 1
@@ -461,6 +471,9 @@ private extension SquirrelInputController {
         print("set app option: \(key) = \(value)")
         rimeAPI.set_option(session, key, value)
       }
+    }
+    for (key, value) in Self.globalOptionStates {
+      rimeAPI.set_option(session, key, value)
     }
     if let reportBundleID = NSApp.squirrelAppDelegate.config?.getBool("unsafe/report_bundleid"), reportBundleID {
       currentApp.withCString { name in
@@ -487,7 +500,12 @@ private extension SquirrelInputController {
       }
     }
 
+    let watched = globalOptionNames
+    let before = watched.isEmpty ? [:] : Dictionary(uniqueKeysWithValues: watched.map { ($0, rimeAPI.get_option(session, $0)) })
     let handled = rimeAPI.process_key(session, Int32(rimeKeycode), Int32(rimeModifiers))
+    for name in watched where before[name] != rimeAPI.get_option(session, name) {
+      Self.globalOptionStates[name] = rimeAPI.get_option(session, name)   // user toggled: remember globally
+    }
 
     if !handled {
       let isVimBackInCommandMode = rimeKeycode == XK_Escape || ((rimeModifiers & kControlMask.rawValue != 0) && (rimeKeycode == XK_c || rimeKeycode == XK_C || rimeKeycode == XK_bracketleft))
