@@ -43,11 +43,15 @@ final class SquirrelPanel: NSPanel {
   private var gridRowViews: [NSView] = []
   private var gridClipView: NSView?
   private var chevronView: NSView?
+  private var stripPillLayer: CALayer?   // the strip's highlight pill as a real layer: its width animates, unlike the cell-drawn pill
+  private var lastStripPillIndex: Int?
+  private var collapsedCaps: [Int: CGFloat] = [:]   // per-candidate fixed slots when the strip overflows (see packStrip)
+  private var collapsedPreeditCap: CGFloat?
+  private var stripVisibleCount = 0   // how many leading candidates fit row 0; the rest flow into the grid rows
   private var gridGeneration = 0
   private var chevronPressed = false
   private var stripHeight: CGFloat = 0
   private var gridRowHeight: CGFloat = 0   // == stripHeight: unified row pitch
-  private var gridColumnWidth: CGFloat = 0   // plan A: fixed aligned columns = page size
   private let gridVisibleRows = 4
   private var scrollOffset: CGFloat = 0
   private var selRow = 0   // 0 = strip row; 1... = grid rows
@@ -59,12 +63,15 @@ final class SquirrelPanel: NSPanel {
   private let chevronGap: CGFloat = 6
   private let pillPadX: CGFloat = 7   // horizontal outset of the highlight pill beyond its text
   private let pillMargin: CGFloat = 2   // pill edge -> panel edge, matching the vertical clearance
-  private let labelGap: CGFloat = 4   // digit label -> candidate character distance
+  private var labelGap: CGFloat { expanded ? 2 : 4 }
+  private let maxColumns = 7
+  private var gridGap: CGFloat { pillPadX + 1 }
 
-  /// Leading inset of the strip/column content inside stripRow coordinates, chosen so a
-  /// pill at the zone edge lands exactly pillMargin from the panel edge (same as top/bottom).
-  func stripContentInset(theme: SquirrelTheme) -> CGFloat {
-    max(0, pillPadX + pillMargin - theme.edgeInset.width)
+  private var stripContentInset: CGFloat { pillPadX + pillMargin }
+
+  // Keep the compact arrow's breathing room out of the expanded column budget.
+  private func compactOverhead(theme: SquirrelTheme) -> CGFloat {
+    2 * max(stripContentInset, theme.edgeInset.width) + chevronSize.width + 16
   }
 
   init(position: NSRect) {
@@ -503,21 +510,29 @@ private extension SquirrelPanel {
     }
 
     // Horizontal mode: unified custom strip drives measurement directly (TextKit layout
-    // only renders vertical mode / status messages now). Expanded width is at least 480
-    // but grows to fit the strip's natural content width (no truncation); the edge-flip
+    // only renders vertical mode / status messages now). Both modes share a width cap; the edge-flip
     // logic below uses the expanded target height (flip first, then expand).
     let customStrip = linear && !vertical && !candidates.isEmpty
     if customStrip {
       stripHeight = stripLineHeight(theme: theme)
-      let collapsedWidth = stripContentWidth(theme: theme, includeChevron: true) + theme.edgeInset.width * 2
-      if expanded && !gridFetched.isEmpty {
-        let targetW = min(max(expandedWidth, collapsedWidth), screenRect.width * 0.95)
-        buildGridModel(theme: theme, availWidth: targetW - theme.edgeInset.width * 2)
+      // Row-0 pack at the collapsed budget (space right of the caret): the strip
+      // keeps only what fits; the rest flows into the grid rows when expanded.
+      let spaceRight = screenRect.maxX - (position.minX - theme.pagingOffset)
+      if expanded {
+        // Fixed expanded width (capped by the space right of the caret): the grid
+        // must not inherit the collapsed strip's content width — that left rows
+        // packed into whatever the strip happened to measure, clustering cells
+        // on the left of a mostly-empty panel.
+        let targetW = min(expandedWidth, max(200, spaceRight))
+        storeStripPack(packStrip(theme: theme, budget: targetW, includeChevron: false))
+        buildGridModel(theme: theme, availWidth: targetW)
         naturalPanelSize.width = targetW
         // Unified scrolling list: visible window = strip row + up to 4 grid rows, one pitch.
         naturalPanelSize.height = stripHeight * CGFloat(1 + min(gridCells.count, gridVisibleRows))
       } else {
-        naturalPanelSize.width = collapsedWidth
+        let budget = min(expandedWidth, screenRect.width * 0.95, spaceRight)
+        storeStripPack(packStrip(theme: theme, budget: budget, includeChevron: true))
+        naturalPanelSize.width = stripContentWidth(theme: theme)
         naturalPanelSize.height = stripHeight
       }
     }
@@ -608,7 +623,10 @@ private extension SquirrelPanel {
 
       if panelRect.maxX > screenRect.maxX { panelRect.origin.x = screenRect.maxX - panelRect.width }
       if panelRect.minX < screenRect.minX { panelRect.origin.x = screenRect.minX }
-      if panelRect.minY < screenRect.minY {
+      // Choose a side for the whole expanded viewport, not the current result count.
+      let placementHeight = customStrip && expanded
+        ? stripHeight * CGFloat(1 + gridVisibleRows) : panelRect.height
+      if panelRect.maxY - placementHeight < screenRect.minY {
         if vertical { panelRect.origin.y = screenRect.minY } else { panelRect.origin.y = position.maxY + SquirrelTheme.offsetHeight }
       }
       if panelRect.maxY > screenRect.maxY { panelRect.origin.y = screenRect.maxY - panelRect.height }
@@ -616,15 +634,16 @@ private extension SquirrelPanel {
     }
 
     if isVisible {
-      // Height changes apply instantly while typing; expand/collapse transitions spring the height.
-      if !expandTransitioning && frame.size.height != panelRect.size.height {
+      let animateHeight = customStrip && !requiresFullScreen
+      if !animateHeight && frame.size.height != panelRect.size.height {
         var instant = frame
         instant.origin.y += instant.size.height - panelRect.size.height   // pin the top edge
         instant.size.height = panelRect.size.height
         self.setFrame(instant, display: true)
       }
       frameAnimator.animate(window: self, to: panelRect.origin, width: panelRect.size.width,
-                            height: expandTransitioning ? panelRect.size.height : nil)
+                            height: animateHeight ? panelRect.height : nil,
+                            anchorBottom: animateHeight && panelRect.minY >= position.maxY)
     } else {
       frameAnimator.snap(to: panelRect.origin, width: panelRect.size.width)
       self.setFrame(panelRect, display: true)
@@ -735,6 +754,8 @@ private extension SquirrelPanel {
       customRoot?.removeFromSuperview()
       customRoot = nil
       stripRowView = nil
+      stripPillLayer = nil
+      lastStripPillIndex = nil
       gridRowViews = []
       gridClipView = nil
       chevronView = nil
@@ -848,7 +869,7 @@ private extension SquirrelPanel {
 }
 
 /// Spring-physics animator for window position, width and height (CADisplayLink-driven integration).
-/// The position channel tracks the TOP EDGE, so a height spring keeps the top pinned naturally.
+/// Track the edge nearest the caret independently of the height spring.
 private final class SpringPositionAnimator: NSObject {
   private weak var window: NSWindow?
   private var displayLink: AnyObject?
@@ -856,9 +877,10 @@ private final class SpringPositionAnimator: NSObject {
   private var targetX: CGFloat = 0
   private var currentX: CGFloat = 0
   private var velocityX: CGFloat = 0
-  private var targetTopY: CGFloat = 0  // top edge in screen coords (y grows upward)
-  private var currentTopY: CGFloat = 0
-  private var velocityTopY: CGFloat = 0
+  private var anchorBottom = false
+  private var targetY: CGFloat = 0
+  private var currentY: CGFloat = 0
+  private var velocityY: CGFloat = 0
   private let stiffness: CGFloat = 500
   private let damping: CGFloat = 45  // ~critical damping: no overshoot wobble
   // Width channel (left edge pinned; right edge springs out)
@@ -889,29 +911,34 @@ private final class SpringPositionAnimator: NSObject {
   /// re-entrant updates mid-flight (they instant-resize the window under the spring).
   var onSettle: (() -> Void)?
 
-  func animate(window: NSWindow, to newTarget: CGPoint, width newWidth: CGFloat, height newHeight: CGFloat? = nil) {
+  func animate(window: NSWindow, to newTarget: CGPoint, width newWidth: CGFloat,
+               height newHeight: CGFloat?, anchorBottom: Bool) {
     self.window = window
     targetX = newTarget.x
     if let h = newHeight {
       if !heightAnimating || h != targetHeight { heightElapsed = 0 }
       heightAnimating = true
       targetHeight = h
-    } else if !heightAnimating {
-      // No height spring in flight: the resting target is just the current height.
+    } else {
+      heightAnimating = false
       targetHeight = window.frame.size.height
+      currentHeight = targetHeight
+      heightVelocity = 0
     }
-    // else: a height spring IS in flight — keep animating toward ITS target.
-    // Killing it here (or re-deriving the target from the mid-flight window height)
-    // is what made re-entrant updates during expand/collapse send the panel into
-    // a decaying oscillation.
-    targetTopY = newTarget.y + targetHeight   // target top edge, consistent coordinate space
+    if self.anchorBottom != anchorBottom {
+      // Change coordinate systems without moving the in-flight window.
+      currentY += anchorBottom ? -currentHeight : currentHeight
+      velocityY += anchorBottom ? -heightVelocity : heightVelocity
+      self.anchorBottom = anchorBottom
+    }
+    targetY = newTarget.y + (anchorBottom ? 0 : targetHeight)
     if newWidth != targetWidth { widthElapsed = 0 }
     targetWidth = newWidth
     if displayLink == nil {
       currentX = window.frame.origin.x
       velocityX = 0
-      currentTopY = window.frame.origin.y + window.frame.size.height
-      velocityTopY = 0
+      currentY = anchorBottom ? window.frame.minY : window.frame.maxY
+      velocityY = 0
       currentWidth = window.frame.size.width
       widthVelocity = 0
       widthElapsed = 0
@@ -963,7 +990,7 @@ private final class SpringPositionAnimator: NSObject {
   func snap(to point: CGPoint, width: CGFloat) {
     stop()
     currentX = point.x
-    currentTopY = point.y + (window?.frame.size.height ?? 0)
+    currentY = point.y + (anchorBottom ? 0 : (window?.frame.height ?? 0))
     currentWidth = width
   }
 
@@ -974,7 +1001,7 @@ private final class SpringPositionAnimator: NSObject {
     var remaining = CGFloat(min(now - lastTime, 0.05))
     lastTime = now
     let dx = targetX - currentX
-    let dy = targetTopY - currentTopY
+    let dy = targetY - currentY
     // Integrate in small substeps: the displacement of one semi-implicit Euler
     // step grows with dt², so a main-thread stall (e.g. grid assembly during
     // setExpanded, ~30ms) would otherwise turn a single callback gap into a
@@ -983,9 +1010,9 @@ private final class SpringPositionAnimator: NSObject {
     while remaining > 0 {
       let dt = min(remaining, 0.004)
       velocityX += (stiffness * dx - damping * velocityX) * dt
-      velocityTopY += (stiffness * dy - damping * velocityTopY) * dt
+      velocityY += (stiffness * dy - damping * velocityY) * dt
       currentX += velocityX * dt
-      currentTopY += velocityTopY * dt
+      currentY += velocityY * dt
       widthElapsed += dt
       widthVelocity += (widthStiffness * (targetWidth - currentWidth) - widthDamping * widthVelocity) * dt
       currentWidth += widthVelocity * dt
@@ -1010,12 +1037,12 @@ private final class SpringPositionAnimator: NSObject {
     let scale = max(window.screen?.backingScaleFactor ?? 2, 1)
     let height = heightAnimating ? currentHeight : frame.size.height
     frame.origin.x = (currentX * scale).rounded() / scale
-    let snappedTop = (currentTopY * scale).rounded() / scale
+    let snappedY = (currentY * scale).rounded() / scale
     frame.size.width = (currentWidth * scale).rounded() / scale
     if heightAnimating {
       frame.size.height = (height * scale).rounded() / scale
     }
-    frame.origin.y = snappedTop - frame.size.height
+    frame.origin.y = anchorBottom ? snappedY : snappedY - frame.height
     // Layout the inner views and present the new frame in one transaction: a
     // separate layer commit before setFrame can be paired by the compositor with
     // the previous frame's window geometry (see apply(frame:to:)).
@@ -1025,18 +1052,14 @@ private final class SpringPositionAnimator: NSObject {
     if heightAnimating || currentWidth != targetWidth {
       window.invalidateShadow()
     }
-    let posSettled = abs(dx) < 0.5 && abs(dy) < 0.5 && abs(velocityX) < 5 && abs(velocityTopY) < 5
+    let posSettled = abs(dx) < 0.5 && abs(dy) < 0.5 && abs(velocityX) < 5 && abs(velocityY) < 5
     let widthSettled = currentWidth == targetWidth || (abs(targetWidth - currentWidth) < 0.5 && abs(widthVelocity) < 4)
     let heightSettled = !heightAnimating || currentHeight == targetHeight || (abs(targetHeight - currentHeight) < 0.5 && abs(heightVelocity) < 4)
     if posSettled && widthSettled && heightSettled {
       frame.origin.x = targetX
       frame.size.width = targetWidth
-      if heightAnimating {
-        frame.size.height = targetHeight
-        frame.origin.y = targetTopY - targetHeight
-      } else {
-        frame.origin.y = targetTopY - frame.size.height
-      }
+      if heightAnimating { frame.size.height = targetHeight }
+      frame.origin.y = anchorBottom ? targetY : targetY - frame.height
       apply(frame: frame, to: window)
       window.invalidateShadow()
       stop()
@@ -1067,13 +1090,14 @@ private final class CellView: NSView {
   var isDigitLabel = false
   var labelExtent: CGFloat = 0   // width(+gap) of the external digit-label zone to the left; the pill covers it
   var digitLabel: CellView?   // text cell -> its sibling label view (for coupled FLIP animation)
+  var externalPill = false   // strip cells: the pill is a dedicated animated layer (stripPillLayer), not drawn here
 
   override var isFlipped: Bool { true }
 
   override func draw(_ dirtyRect: NSRect) {
     guard let theme else { return }
     let size = content.size()
-    if highlighted, selectableIndex != nil, let color = theme.highlightedBackColor {
+    if highlighted, selectableIndex != nil, !externalPill, let color = theme.highlightedBackColor {
       let pillH = size.height + 4
       let pill = NSRect(x: -7 - labelExtent, y: (frame.height - pillH) / 2,
                         width: size.width + 14 + labelExtent, height: pillH)
@@ -1111,23 +1135,46 @@ extension SquirrelPanel {
     linear && !vertical && isVisible && !candidates.isEmpty
   }
 
-  /// Plan A: fixed aligned columns (column count = page size, same as the strip row).
-  /// Engine frequency order flows row by row with NO reordering; over-wide candidates
-  /// are truncated with an ellipsis to keep the column grid intact.
+  /// Flow layout: the candidates are ONE ordered stream — page candidates that
+  /// didn't fit the strip row, then the fetched continuation — packed greedily
+  /// into rows of at most `pageSize` cells by natural width. A cell wider than a
+  /// whole row truncates to the row and takes it alone.
   func buildGridModel(theme: SquirrelTheme, availWidth fullWidth: CGFloat) {
     gridRowHeight = stripHeight   // uniform row pitch: strip row and grid rows share one rhythm
-    let cols = max(candidates.count, 1)
-    let inset = stripContentInset(theme: theme)
-    gridColumnWidth = (fullWidth - inset * 2) / CGFloat(cols)
-    // Reserve label width in the truncation budget: the selected row displays number
-    // labels, and geometry must not shift when labels appear/disappear.
-    let maxCellW = gridColumnWidth - 2 - labelReserve(theme: theme)
+    let pageSize = max(candidates.count, 1)
+    let inset = stripContentInset
+    let gap = gridGap
+    let cellPad = labelReserve(theme: theme)
+    let rowW = fullWidth - inset * 2
+    // Flat stream, engine order: the strip row's overflow first, then fetched.
+    var flat: [(text: String, index: Int)] = []
+    for i in stripVisibleCount..<candidates.count {
+      flat.append((candidates[i], page * pageSize + i))
+    }
+    for (i, t) in gridFetched.enumerated() {
+      flat.append((t, globalGridIndex(i)))
+    }
     var rows: [[GridCell]] = []
     var cur: [GridCell] = []
-    for (i, text) in gridFetched.enumerated() {
-      let display = truncatedText(text, attrs: theme.attrs, maxWidth: maxCellW)
-      cur.append(GridCell(text: display.string, globalIndex: globalGridIndex(i), width: display.size().width))
-      if cur.count == cols { rows.append(cur); cur = [] }
+    var curW: CGFloat = 0
+    for item in flat {
+      var w = NSAttributedString(string: item.text, attributes: theme.attrs).size().width
+      var text = item.text
+      if w + cellPad > rowW {
+        // Lone-wide cell: truncate to the row (keep the tail — raw input reads
+        // right-to-left from the caret) and occupy the row alone.
+        let display = truncatedTextTail(item.text, attrs: theme.attrs, maxWidth: rowW - cellPad)
+        text = display.string
+        w = display.size().width
+        if !cur.isEmpty { rows.append(cur); cur = []; curW = 0 }
+        rows.append([GridCell(text: text, globalIndex: item.index, width: w)])
+        continue
+      }
+      if !cur.isEmpty && (cur.count == maxColumns || curW + gap + cellPad + w > rowW) {
+        rows.append(cur); cur = []; curW = 0
+      }
+      curW += (cur.isEmpty ? 0 : gap) + cellPad + w
+      cur.append(GridCell(text: text, globalIndex: item.index, width: w))
     }
     if !cur.isEmpty { rows.append(cur) }
     gridCells = rows
@@ -1140,6 +1187,26 @@ extension SquirrelPanel {
   }
 
   // MARK: Layout math
+
+  // Short words share text centers, including on a partial last row. Only a
+  // row containing a wider word needs to redistribute its available space.
+  private func columnOffsets(width: CGFloat, widths: [CGFloat], reserve: CGFloat) -> [CGFloat] {
+    guard let widest = widths.max() else { return [] }
+    let pitch = (width + gridGap) / CGFloat(maxColumns)
+    if reserve + widest + gridGap <= pitch {
+      // Center the text independently of its leading shortcut label.
+      let textWidth = pitch - reserve - gridGap
+      return widths.indices.map { CGFloat($0) * pitch + (textWidth - widths[$0]) / 2 }
+    }
+    guard widths.count > 1 else { return [0] }
+    let occupied = widths.reduce(0, +) + reserve * CGFloat(widths.count)
+    let gap = max(gridGap, (width - occupied) / CGFloat(widths.count - 1))
+    var offset: CGFloat = 0
+    return widths.map { w in
+      defer { offset += reserve + w + gap }
+      return offset
+    }
+  }
 
   /// Digit labels live in their OWN sibling views next to the candidate text, never
   /// inside the same attributed string — so toggling labels never reflows the text.
@@ -1174,7 +1241,88 @@ extension SquirrelPanel {
     return NSAttributedString(string: String(text.prefix(lo)) + "…", attributes: attrs)
   }
 
-  func preeditCellContent(theme: SquirrelTheme) -> NSAttributedString {
+  /// Mirror of truncatedText: keeps the TAIL (caret end) with a leading ellipsis —
+  /// for unbounded raw input where the user cares about the most recent keystrokes.
+  func truncatedTextTail(_ text: String, attrs: [NSAttributedString.Key: Any], maxWidth: CGFloat) -> NSAttributedString {
+    guard maxWidth < .infinity,
+          NSAttributedString(string: text, attributes: attrs).size().width > maxWidth else {
+      return NSAttributedString(string: text, attributes: attrs)
+    }
+    var lo = 0, hi = text.count
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      let trial = "…" + String(text.suffix(mid))
+      if NSAttributedString(string: trial, attributes: attrs).size().width <= maxWidth {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    return NSAttributedString(string: "…" + String(text.suffix(lo)), attributes: attrs)
+  }
+
+  /// Row-0 packing. The strip row keeps as many leading cells as fit the budget;
+  /// cell 0 always shows (truncated to a fixed slot if it alone is too wide).
+  /// Candidates that don't fit continue into the flow rows below — nothing is
+  /// dropped from the stream, only from this row. Budget = the row's usable
+  /// content width (collapsed: space right of the caret; expanded: panel width).
+  private struct StripPack {
+    var preeditCap: CGFloat? = nil
+    var cellCaps: [Int: CGFloat] = [:]   // fixed slots for cells that must truncate (cell 0 case)
+    var visibleCount = 0
+  }
+
+  private func packStrip(theme: SquirrelTheme, budget: CGFloat, includeChevron: Bool) -> StripPack {
+    var pack = StripPack()
+    var used = includeChevron ? compactOverhead(theme: theme) : stripContentInset * 2
+    if !preedit.isEmpty {
+      let pw = preeditCellContent(theme: theme).size().width
+      let cap = max(40, budget - used - 40)   // leave a minimal candidate slot
+      pack.preeditCap = pw > cap ? cap : nil
+      used += min(pw, pack.preeditCap ?? pw) + 10
+    }
+    let gap = includeChevron ? collapsedGap(theme: theme) : gridGap
+    let reserve = includeChevron ? nil : labelReserve(theme: theme)
+    for i in 0..<min(candidates.count, maxColumns) {
+      let labelWidth = reserve ?? (digitLabelWidth(i + 1, theme: theme) + labelGap)
+      let cw = labelWidth +
+               NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
+      let slot = budget - used
+      if i == 0 {
+        pack.visibleCount = 1
+        if cw > slot { pack.cellCaps[i] = max(40, slot - labelWidth) }
+      } else if cw > slot {
+        break   // doesn't fit → this and all later cells continue in the flow below
+      } else {
+        pack.visibleCount += 1
+      }
+      used += cw + gap
+    }
+    return pack
+  }
+
+  private func storeStripPack(_ pack: StripPack) {
+    collapsedPreeditCap = pack.preeditCap
+    collapsedCaps = pack.cellCaps
+    stripVisibleCount = pack.visibleCount
+  }
+
+  func preeditCellContent(theme: SquirrelTheme, cap: CGFloat? = nil) -> NSAttributedString {
+    if let cap, NSAttributedString(string: preedit, attributes: theme.preeditAttrs).size().width > cap {
+      var lo = 0, hi = preedit.count
+      while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        let trial = "…" + String(preedit.suffix(mid))
+        if NSAttributedString(string: trial, attributes: theme.preeditAttrs).size().width <= cap {
+          lo = mid
+        } else {
+          hi = mid - 1
+        }
+      }
+      // selRange highlighting dropped: offsets after head truncation are out of
+      // scope for a pathological case — plain attrs suffice.
+      return NSAttributedString(string: "…" + String(preedit.suffix(lo)), attributes: theme.preeditAttrs)
+    }
     let line = NSMutableAttributedString(string: preedit, attributes: theme.preeditAttrs)
     if selRange.length > 0 && selRange.upperBound <= preedit.utf16.count {
       line.addAttributes(theme.preeditHighlightedAttrs, range: selRange)
@@ -1188,21 +1336,19 @@ extension SquirrelPanel {
   }
 
   /// Width of the compact strip content: preedit + candidates + fixed gaps (+ chevron when collapsed).
-  func stripContentWidth(theme: SquirrelTheme, includeChevron: Bool) -> CGFloat {
-    var w: CGFloat = stripContentInset(theme: theme) * 2   // symmetric pill breathing room
+  func stripContentWidth(theme: SquirrelTheme) -> CGFloat {
+    var w = compactOverhead(theme: theme)
     if !preedit.isEmpty {
-      w += preeditCellContent(theme: theme).size().width + 10
+      let pw = preeditCellContent(theme: theme).size().width
+      w += min(collapsedPreeditCap ?? pw, pw) + 10
     }
     let gap = collapsedGap(theme: theme)
-    for i in 0..<candidates.count {
+    let n = min(candidates.count, stripVisibleCount)   // only the cells row 0 actually shows
+    for i in 0..<n {
+      let tw = NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
       w += digitLabelWidth(i + 1, theme: theme) + labelGap
-      w += NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
-      if i < candidates.count - 1 { w += gap }
-    }
-    if includeChevron {
-      w += 8 + chevronSize.width + 8   // trailing breathing room incl. pill padding slack
-    } else {
-      w += 8
+      w += min(collapsedCaps[i] ?? tw, tw)
+      if i < n - 1 { w += gap }
     }
     return w
   }
@@ -1233,8 +1379,7 @@ extension SquirrelPanel {
     // (so the white panel edge and the wipe edge coincide), which would corrupt
     // any layout measurement read from it mid-flight.
     let bounds = NSRect(origin: .zero, size: panelSize)
-    let edgeX = theme.edgeInset.width
-    let stripW = bounds.width - edgeX * 2
+    let stripW = bounds.width
 
     if customRoot == nil {
       let root = FlippedView(frame: bounds)
@@ -1256,60 +1401,70 @@ extension SquirrelPanel {
     // ---- strip row ----
     let stripRow = stripRowView ?? FlippedView()
     if stripRow.superview == nil { root.addSubview(stripRow) }
-    stripRow.frame = NSRect(x: edgeX, y: 0, width: stripW, height: stripHeight)
+    stripRow.frame = NSRect(x: 0, y: 0, width: stripW, height: stripHeight)
     stripRowView = stripRow
 
-    // Capture current centers for the FLIP before rebuilding cells.
-    var oldCenters: [Int: CGFloat] = [:]
-    if transition {
-      for case let cell as CellView in stripRow.subviews {
-        if let sel = cell.selectableIndex {
-          oldCenters[sel] = cell.frame.midX
-        }
+    // Capture current LEFT EDGES for the FLIP before rebuilding cells — always,
+    // not only on expand/collapse: typing updates also re-layout the strip and
+    // the pill/cells should glide rather than teleport. Track minX, not midX:
+    // a cell's leading edge is flow-pinned, so when only its own text widened
+    // the leading edge must stay put — a center-based slide would displace it
+    // by Δw/2 and ease it back, a phantom left-edge wobble per keystroke.
+    // Read the PRESENTATION frame (the in-flight visual position), not
+    // frame.minX: on rapid typing a slide is often still mid-flight when the
+    // cells are rebuilt, and measuring from the committed position would
+    // restart each new slide from a further offset — a backward hop.
+    var oldLefts: [Int: CGFloat] = [:]
+    for case let cell as CellView in stripRow.subviews {
+      if let sel = cell.selectableIndex {
+        oldLefts[sel] = cell.layer?.presentation()?.frame.minX ?? cell.frame.minX
       }
     }
 
     stripRow.subviews.forEach { $0.removeFromSuperview() }
-    let inset = stripContentInset(theme: theme)
-    var x: CGFloat = inset
+    let inset = stripContentInset
+    var x = inset
     if !preedit.isEmpty {
-      let content = preeditCellContent(theme: theme)
+      let content = preeditCellContent(theme: theme, cap: collapsedPreeditCap)
       let cell = CellView()
       cell.theme = theme
       cell.content = content
       cell.selectableIndex = nil
-      cell.frame = NSRect(x: x, y: 0, width: content.size().width, height: stripHeight)
+      cell.frame = NSRect(x: x, y: 0, width: collapsedPreeditCap ?? content.size().width, height: stripHeight)
       stripRow.addSubview(cell)
       x += cell.frame.width + 10
     }
     let candCount = candidates.count
-    var cellCenters: [Int: CGFloat] = [:]
-    let expandedAligned = expanded && gridColumnWidth > 0
-    let maxTextW = expandedAligned ? gridColumnWidth - 2 - labelReserve(theme: theme) : .infinity
-    for i in 0..<candCount {
+    let stripCount = min(candCount, stripVisibleCount)   // row 0 shows only the cells that fit
+    let reserve = expanded ? labelReserve(theme: theme) : 0
+    let contents = (0..<stripCount).map {
+      truncatedTextTail(candidates[$0], attrs: theme.attrs, maxWidth: collapsedCaps[$0] ?? .infinity)
+    }
+    let widths = contents.indices.map { collapsedCaps[$0] ?? contents[$0].size().width }
+    let minimumGap = collapsedGap(theme: theme)
+    let startX = x
+    let offsets = expanded ? columnOffsets(width: stripW - inset - startX, widths: widths, reserve: reserve) : []
+    var cellLefts: [Int: CGFloat] = [:]
+    for i in 0..<stripCount {
       let cell = CellView()
       cell.theme = theme
       cell.selectableIndex = i
+      cell.externalPill = true   // the strip's pill is stripPillLayer (animated width); don't draw one inside
       // Labels are external sibling views (added by refreshGridSelection); the pill
       // still covers their zone via labelExtent. Strip shows labels only while the
       // pill is on the strip row.
       cell.labelExtent = selRow == 0 ? digitLabelWidth(i + 1, theme: theme) + labelGap : 0
-      let content = truncatedText(candidates[i], attrs: theme.attrs, maxWidth: maxTextW)
-      cell.content = content
-      if expandedAligned {
-        // Plan A: strip candidate i sits centered in column i — the same fixed columns
-        // the grid rows use, so row 1 aligns with everything below it.
-        let colCenter = inset + (CGFloat(i) + 0.5) * gridColumnWidth
-        cell.frame = NSRect(x: colCenter - content.size().width / 2, y: 0,
-                            width: content.size().width, height: stripHeight)
-        x = inset + CGFloat(candCount) * gridColumnWidth
-      } else {
-        cell.frame = NSRect(x: x + cell.labelExtent, y: 0,
-                            width: content.size().width, height: stripHeight)
-        x += cell.labelExtent + content.size().width + (i < candCount - 1 ? collapsedGap(theme: theme) : 0)
-      }
+      cell.content = contents[i]
+      // Capped cells keep the reserved slot width (not the truncated text width):
+      // the panel stays pinned at the cap instead of collapsing below it.
+      let cw = widths[i]
+      let labelWidth = expanded ? reserve : cell.labelExtent
+      let left = expanded ? startX + offsets[i] : x
+      cell.frame = NSRect(x: left + labelWidth, y: 0,
+                          width: cw, height: stripHeight)
+      x = cell.frame.maxX + (i < stripCount - 1 ? minimumGap : 0)
       stripRow.addSubview(cell)
-      cellCenters[i] = cell.frame.midX
+      cellLefts[i] = cell.frame.minX
     }
 
     // ---- chevron (collapsed only; fade in when it reappears) ----
@@ -1318,7 +1473,8 @@ extension SquirrelPanel {
       chevronView = nil
     } else {
       let chevron = chevronView ?? ChevronView()
-      chevron.frame = NSRect(x: x + 8, y: (stripHeight - chevronSize.height) / 2, width: chevronSize.width, height: chevronSize.height)
+      let chevronX = (x + bounds.width - chevronSize.width) / 2
+      chevron.frame = NSRect(x: chevronX, y: (stripHeight - chevronSize.height) / 2, width: chevronSize.width, height: chevronSize.height)
       if chevron.superview == nil {
         stripRow.addSubview(chevron)
         if transition {
@@ -1343,7 +1499,7 @@ extension SquirrelPanel {
       let clip = gridClipView ?? FlippedView()
       clip.wantsLayer = true
       clip.layer?.masksToBounds = true
-      let clipX = edgeX + inset - pillPadX   // pills at zone edges land pillMargin from panel edges
+      let clipX = inset - pillPadX
       clip.frame = NSRect(x: clipX, y: 0, width: stripW - inset * 2 + pillPadX * 2, height: bounds.height)
       clip.alphaValue = 1   // reset in case a rapid collapse→expand interrupted the fade-out
       if clip.superview == nil { root.addSubview(clip) }
@@ -1354,22 +1510,20 @@ extension SquirrelPanel {
       let totalContentH = CGFloat(1 + gridCells.count) * stripHeight
       let maxScroll = max(0, totalContentH - bounds.height)
       scrollOffset = min(max(scrollOffset, 0), maxScroll)
-      stripRow.frame = NSRect(x: edgeX, y: -scrollOffset, width: stripW, height: stripHeight)
+      stripRow.frame = NSRect(x: 0, y: -scrollOffset, width: stripW, height: stripHeight)
       for (rowIdx, row) in gridCells.enumerated() {
         let rv = FlippedView()
         rv.frame = NSRect(x: 0, y: CGFloat(rowIdx + 1) * stripHeight - scrollOffset,
                           width: clip.frame.width, height: stripHeight)
-        // Plan A: every cell centered inside its fixed column; columns align across all
-        // rows including the strip row. Text-only content — labels/highlights are
-        // applied by refreshGridSelection() after assembly.
-        for (colIdx, gc) in row.enumerated() {
+        let contentW = rv.frame.width - pillPadX * 2
+        let offsets = columnOffsets(width: contentW, widths: row.map(\.width), reserve: reserve)
+        for (col, gc) in row.enumerated() {
           let cell = CellView()
           cell.theme = theme
           cell.plainText = gc.text
           cell.content = NSAttributedString(string: gc.text, attributes: theme.attrs)
           cell.selectableIndex = gc.globalIndex
-          let colCenter = pillPadX + (CGFloat(colIdx) + 0.5) * gridColumnWidth
-          cell.frame = NSRect(x: colCenter - gc.width / 2, y: 0, width: gc.width, height: stripHeight)
+          cell.frame = NSRect(x: pillPadX + offsets[col] + reserve, y: 0, width: gc.width, height: stripHeight)
           rv.addSubview(cell)
         }
         clip.addSubview(rv)
@@ -1392,35 +1546,37 @@ extension SquirrelPanel {
           self.gridRowViews = []
         }
       }
-    } else if !expanded && !transition {
+    } else {
       gridClipView?.removeFromSuperview()
       gridClipView = nil
       gridRowViews = []
     }
-    refreshGridSelection()   // single source of truth for pills + external digit labels
+    // Typing updates slide quicker than expand/collapse transitions.
+    let slideDuration: CFTimeInterval = transition ? 0.18 : 0.12
+
+    refreshGridSelection(slideDuration: slideDuration)   // single source of truth for pills + external digit labels
 
     // FLIP: slide each strip cell (AND its digit label — they move as one unit) from
-    // its previous position to the new one. Edge guard: a cell whose slide path ends
-    // or starts beyond the final strip width would read as "sliding in from outside
-    // the container" — it appears in place instead of sliding.
-    if transition {
-      for case let cell as CellView in stripRow.subviews where !cell.isDigitLabel {
-        guard let sel = cell.selectableIndex, let old = oldCenters[sel], let new = cellCenters[sel] else { continue }
-        let dx = old - new
-        if abs(dx) < 1 { continue }
-        guard max(old, new) <= stripW else { continue }
-        for target in [cell] + (cell.digitLabel.map { [$0] } ?? []) {
-          target.wantsLayer = true   // must precede accessing .layer, otherwise it is nil
-          guard let layer = target.layer else { continue }
-          let slide = CABasicAnimation(keyPath: "transform.translation.x")
-          slide.fromValue = dx
-          slide.toValue = 0
-          slide.duration = 0.18
-          slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
-          slide.isRemovedOnCompletion = true
-          layer.add(slide, forKey: "flipSlide")
-          layer.transform = CATransform3DIdentity
-        }
+    // its previous position to the new one. Runs for every rebuild — typing updates
+    // get a quicker slide than expand/collapse. Edge guard: a cell whose slide path
+    // ends or starts beyond the final strip width would read as "sliding in from
+    // outside the container" — it appears in place instead of sliding.
+    for case let cell as CellView in stripRow.subviews where !cell.isDigitLabel {
+      guard let sel = cell.selectableIndex, let old = oldLefts[sel], let new = cellLefts[sel] else { continue }
+      let dx = old - new
+      if abs(dx) < 1 { continue }
+      guard max(old, new) <= stripW else { continue }
+      for target in [cell] + (cell.digitLabel.map { [$0] } ?? []) {
+        target.wantsLayer = true   // must precede accessing .layer, otherwise it is nil
+        guard let layer = target.layer else { continue }
+        let slide = CABasicAnimation(keyPath: "transform.translation.x")
+        slide.fromValue = dx
+        slide.toValue = 0
+        slide.duration = slideDuration
+        slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        slide.isRemovedOnCompletion = true
+        layer.add(slide, forKey: "flipSlide")
+        layer.transform = CATransform3DIdentity
       }
     }
   }
@@ -1431,7 +1587,8 @@ extension SquirrelPanel {
     guard linear && !vertical else { return }
     guard on != expanded else { return }
     guard !candidates.isEmpty else { return }
-    if on && lastPage { return }   // nothing below the current page
+    // Nothing to expand into: no fetched rows AND every page cell fits the strip.
+    if on && lastPage && stripVisibleCount >= candidates.count { return }
     expanded = on
     selRow = 0
     selCol = 0
@@ -1446,7 +1603,7 @@ extension SquirrelPanel {
 
   func gridKeyHorizontal(left: Bool) {
     if selRow == 0 {
-      let newIndex = max(0, min(candidates.count - 1, index + (left ? -1 : 1)))
+      let newIndex = max(0, min(stripVisibleCount - 1, index + (left ? -1 : 1)))   // stay on visible cells
       if newIndex != index {
         _ = inputController?.highlightCandidateOnPage(newIndex)
       }
@@ -1483,8 +1640,9 @@ extension SquirrelPanel {
     }
     if selRow == 1 {
       selRow = 0
-      if selCol != index && selCol < candidates.count {
-        _ = inputController?.highlightCandidateOnPage(selCol)   // column i == strip candidate i
+      selCol = min(selCol, stripVisibleCount - 1)   // row 0 may show fewer cells than the page
+      if selCol != index && selCol >= 0 {
+        _ = inputController?.highlightCandidateOnPage(selCol)   // strip position i == candidate i
       }
     } else {
       selRow -= 1
@@ -1541,7 +1699,7 @@ extension SquirrelPanel {
     }
   }
 
-  func refreshGridSelection() {
+  func refreshGridSelection(slideDuration: CFTimeInterval = 0.12) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)   // label frames must not implicitly animate
     defer { CATransaction.commit() }
@@ -1549,20 +1707,69 @@ extension SquirrelPanel {
     // Text attributes must follow the pill: highlighted text colors are white-on-green,
     // so a cell carrying highlighted attrs WITHOUT the pill becomes invisible.
     let theme = view.currentTheme
-    let expandedAligned = expanded && gridColumnWidth > 0
-    let maxTextW = expandedAligned ? gridColumnWidth - 2 - labelReserve(theme: theme) : .infinity
     if let stripRowView {
       var cells: [(CellView, Int)] = []
       for case let cell as CellView in stripRowView.subviews where !cell.isDigitLabel {
         guard let sel = cell.selectableIndex else { continue }
         let active = selRow == 0 && sel == index
         cell.highlighted = active
-        cell.content = truncatedText(candidates[sel], attrs: active ? theme.highlightedAttrs : theme.attrs,
-                                     maxWidth: maxTextW)
+        cell.content = truncatedTextTail(candidates[sel], attrs: active ? theme.highlightedAttrs : theme.attrs,
+                                         maxWidth: collapsedCaps[sel] ?? .infinity)
         cell.needsDisplay = true
         cells.append((cell, sel + 1))
       }
       syncDigitLabels(cells, in: stripRowView, show: selRow == 0, theme: theme)
+
+      // Strip highlight pill: a dedicated CALayer stacked UNDER the cells (text and
+      // digit labels draw above it) so its width can animate — the cell-drawn pill
+      // would swap at text speed only. Position/width animate with the same
+      // duration+curve as the cell FLIP so they stay glued — but a change to WHICH
+      // cell is highlighted teleports it: the text attrs flip instantly, so a
+      // gliding pill would leave white-on-nothing text in flight. Lives HERE, not
+      // in assemble: arrow-key navigation changes selRow without re-assembling, and
+      // the pill must still hide/show.
+      if selRow == 0, let hlCell = stripRowView.subviews.lazy.compactMap({ $0 as? CellView }).first(where: { $0.highlighted }),
+         let color = theme.highlightedBackColor {
+        let size = hlCell.content.size()
+        let pillW = size.width + 14 + hlCell.labelExtent
+        let pillH = size.height + 4
+        let pillX = hlCell.frame.minX - 7 - hlCell.labelExtent   // pill's LEFT edge in stripRow coords
+        let layer = stripPillLayer ?? CALayer()
+        if layer.superlayer == nil {
+          stripRowView.wantsLayer = true
+          layer.anchorPoint = NSPoint(x: 0, y: 0.5)   // position.x pins the LEFT edge; width grows rightward only
+          layer.zPosition = -1   // under every subview layer regardless of insertion order
+          stripRowView.layer?.insertSublayer(layer, at: 0)
+          stripPillLayer = layer
+        }
+        let wasHidden = layer.isHidden
+        layer.isHidden = false
+        layer.backgroundColor = color.cgColor
+        layer.cornerRadius = max(2, theme.hilitedCornerRadius)
+        if lastStripPillIndex != index || wasHidden {
+          layer.removeAllAnimations()
+          layer.position = NSPoint(x: pillX, y: stripHeight / 2)
+          layer.bounds = NSRect(x: 0, y: 0, width: pillW, height: pillH)
+        } else {
+          let oldX = layer.presentation()?.position.x ?? layer.position.x
+          let oldW = layer.presentation()?.bounds.width ?? layer.bounds.width
+          layer.position = NSPoint(x: pillX, y: stripHeight / 2)
+          layer.bounds = NSRect(x: 0, y: 0, width: pillW, height: pillH)
+          for (keyPath, from, to) in [("position.x", oldX, pillX), ("bounds.size.width", oldW, pillW)] where abs(from - to) > 0.5 {
+            let anim = CABasicAnimation(keyPath: keyPath)
+            anim.fromValue = from
+            anim.toValue = to
+            anim.duration = slideDuration
+            anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            anim.isRemovedOnCompletion = true
+            layer.add(anim, forKey: "pill")
+          }
+        }
+        lastStripPillIndex = index
+      } else {
+        stripPillLayer?.isHidden = true
+        lastStripPillIndex = nil
+      }
     }
     for (rowIdx, rv) in gridRowViews.enumerated() {
       let isSelRow = selRow == rowIdx + 1
@@ -1609,11 +1816,10 @@ extension SquirrelPanel {
   /// Returns (row, col): row -1 = chevron, row 0 = strip (col = engine page index), row >0 = grid (col = column).
   func customHitTest(_ point: NSPoint) -> (row: Int, col: Int)? {
     guard point.y >= 0 else { return nil }
-    let edgeX = view.currentTheme.edgeInset.width
     let contentRow = Int((point.y + scrollOffset) / stripHeight)
     if contentRow == 0 {
       guard let stripRowView else { return nil }
-      let localX = point.x - edgeX
+      let localX = point.x - stripRowView.frame.minX
       let stripLocalY = point.y + scrollOffset
       if let chevron = chevronView, chevron.frame.contains(NSPoint(x: localX, y: stripLocalY)) {
         return (-1, -1)
