@@ -1493,7 +1493,7 @@ extension SquirrelPanel {
       // A non-inline preedit leaves less space for the first row only.
       let rows = [preedit.isEmpty ? widths : []] + gridWidths
       offsets = columnOffsets(width: stripW - 2 * inset, rows: rows, reserve: reserve,
-                              limit: theme.font.pointSize * 3.5)
+                              limit: theme.font.pointSize * 3 + 2)
       if !preedit.isEmpty {
         offsets[0] = flowOffsets(width: stripW - inset - startX, widths: widths, reserve: reserve)
       }
