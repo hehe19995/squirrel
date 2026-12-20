@@ -30,6 +30,9 @@ final class SquirrelPanel: NSPanel {
   private var scrollDirection: CGVector = .zero
   private var scrollTime: Date = .distantPast
   private var page: Int = 0
+  private var pageSize = 0
+  // The last page can contain fewer candidates than the engine's page size.
+  private var pageStart: Int { page * pageSize }
   private var lastPage: Bool = true
   private var pagingUp: Bool?
   private let frameAnimator = SpringPositionAnimator()
@@ -176,7 +179,7 @@ final class SquirrelPanel: NSPanel {
     case .mouseExited:
       acceptsMouseMovedEvents = false
       if cursorIndex != index {
-        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, lastPage: lastPage, update: false)
+        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
       }
       pagingUp = nil
     case .mouseMoved:
@@ -199,7 +202,7 @@ final class SquirrelPanel: NSPanel {
       }
       let (index, _, _) = view.click(at: mousePosition())
       if let index = index, cursorIndex != index && index >= 0 && index < candidates.count {
-        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, lastPage: lastPage, update: false)
+        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
       }
     case .scrollWheel:
       if expanded && linear && !vertical {
@@ -257,7 +260,7 @@ final class SquirrelPanel: NSPanel {
   }
 
   // swiftlint:disable:next cyclomatic_complexity function_parameter_count
-  func update(preedit: String, selRange: NSRange, caretPos: Int, candidates: [String], comments: [String], labels: [String], highlighted index: Int, page: Int, lastPage: Bool, update: Bool) {
+  func update(preedit: String, selRange: NSRange, caretPos: Int, candidates: [String], comments: [String], labels: [String], highlighted index: Int, page: Int, pageSize: Int, lastPage: Bool, update: Bool) {
     let previousPage = self.page
     if update {
       self.preedit = preedit
@@ -268,6 +271,7 @@ final class SquirrelPanel: NSPanel {
       self.labels = labels
       self.index = index
       self.page = page
+      self.pageSize = pageSize
       self.lastPage = lastPage
       // Real content changes (typing/paging) reset the grid selection and scroll back
       // to the top; highlight-only updates (update == false) preserve them.
@@ -388,9 +392,8 @@ final class SquirrelPanel: NSPanel {
     }
 
     // Expanded grid: stream the candidates after the current page (no session state mutation).
-    if expanded && !candidates.isEmpty, let inputController {
-      let pageSize = max(candidates.count, 1)
-      let startIndex = page * pageSize + candidates.count
+    if expanded && !lastPage && !candidates.isEmpty, let inputController {
+      let startIndex = pageStart + candidates.count
       gridFetched = inputController.fetchCandidates(from: startIndex, count: gridFetchCount)
     } else {
       gridFetched = []
@@ -1130,11 +1133,10 @@ extension SquirrelPanel {
 
   /// Flow layout: the candidates are ONE ordered stream — page candidates that
   /// didn't fit the strip row, then the fetched continuation — packed greedily
-  /// into rows of at most `pageSize` cells by natural width. A cell wider than a
+  /// into rows of at most `maxColumns` cells by natural width. A cell wider than a
   /// whole row truncates to the row and takes it alone.
   func buildGridModel(theme: SquirrelTheme, availWidth fullWidth: CGFloat) {
     gridRowHeight = stripHeight   // uniform row pitch: strip row and grid rows share one rhythm
-    let pageSize = max(candidates.count, 1)
     let inset = stripContentInset
     let gap = gridGap
     let cellPad = labelReserve(theme: theme)
@@ -1142,10 +1144,10 @@ extension SquirrelPanel {
     // Flat stream, engine order: the strip row's overflow first, then fetched.
     var flat: [(text: String, index: Int)] = []
     for i in stripVisibleCount..<candidates.count {
-      flat.append((candidates[i], page * pageSize + i))
+      flat.append((candidates[i], pageStart + i))
     }
     for (i, t) in gridFetched.enumerated() {
-      flat.append((t, globalGridIndex(i)))
+      flat.append((t, pageStart + candidates.count + i))
     }
     var rows: [[GridCell]] = []
     var cur: [GridCell] = []
@@ -1175,12 +1177,6 @@ extension SquirrelPanel {
       selRow = min(selRow, rows.count)
       selCol = selRow == 0 ? 0 : min(selCol, rows[selRow - 1].count - 1)
     }
-  }
-
-  /// Global engine index of the i-th fetched grid candidate (fetch starts after current page).
-  func globalGridIndex(_ i: Int) -> Int {
-    let pageSize = max(candidates.count, 1)
-    return page * pageSize + candidates.count + i
   }
 
   // MARK: Layout math
@@ -1669,7 +1665,7 @@ extension SquirrelPanel {
       }
     }
     update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates,
-           comments: comments, labels: labels, highlighted: index, page: page, lastPage: lastPage, update: false)
+           comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
   }
 
   // MARK: Keyboard navigation
