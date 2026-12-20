@@ -51,9 +51,8 @@ final class SquirrelPanel: NSPanel {
   private var pillSelection: (row: Int, col: Int)?
   private let navigationDuration: CFTimeInterval = 0.09
   private var horizontalStep = 0
-  private var collapsedCaps: [Int: CGFloat] = [:]   // per-candidate fixed slots when the strip overflows (see packStrip)
-  private var collapsedPreeditCap: CGFloat?
-  private var stripVisibleCount = 0   // how many leading candidates fit row 0; the rest flow into the grid rows
+  private var stripPack = StripPack()
+  private var stripVisibleCount: Int { stripPack.cells.count }
   private var gridGeneration = 0
   private var chevronPressed = false
   private var stripHeight: CGFloat = 0
@@ -278,7 +277,7 @@ final class SquirrelPanel: NSPanel {
 
   // Local hover and expansion changes reuse the current engine snapshot.
   // swiftlint:disable:next cyclomatic_complexity
-  private func refreshPanel(highlighted index: Int, previousPage: Int? = nil) {
+  private func refreshPanel(highlighted index: Int, previousPage: Int? = nil, prepared: StripPack? = nil) {
     cursorIndex = index
 
     if !candidates.isEmpty || !preedit.isEmpty {
@@ -418,7 +417,7 @@ final class SquirrelPanel: NSPanel {
     if let previousPage, page != previousPage && isVisible {
       slideContent(forward: page > previousPage)
     }
-    show()
+    show(prepared: prepared)
   }
 
   func updateStatus(long longMessage: String, short shortMessage: String) {
@@ -481,7 +480,7 @@ private extension SquirrelPanel {
   }
 
   // swiftlint:disable:next cyclomatic_complexity
-  func show() {
+  private func show(prepared: StripPack? = nil) {
     currentScreen()
     let theme = view.currentTheme
     if theme.native || view.darkTheme.available {
@@ -524,14 +523,14 @@ private extension SquirrelPanel {
       stripHeight = stripLineHeight(theme: theme)
       if expanded {
         let targetW = expandedPanelWidth(theme: theme)
-        storeStripPack(packStrip(theme: theme, budget: targetW, includeChevron: false))
+        stripPack = prepared ?? packStrip(theme: theme, budget: targetW, includeChevron: false)
         buildGridModel(theme: theme, availWidth: targetW)
         naturalPanelSize.width = targetW
         // Unified scrolling list: visible window = strip row + up to 4 grid rows, one pitch.
         naturalPanelSize.height = stripHeight * CGFloat(1 + min(gridCells.count, gridVisibleRows))
       } else {
-        storeStripPack(compactStripPack(theme: theme))
-        naturalPanelSize.width = stripContentWidth(theme: theme)
+        stripPack = prepared ?? compactStripPack(theme: theme)
+        naturalPanelSize.width = stripPack.width
         naturalPanelSize.height = stripHeight
       }
     }
@@ -1046,7 +1045,7 @@ private class FlippedView: NSView {
 /// Candidate, preedit or label text. The selection layer is shared across rows.
 private final class CellView: NSView {
   var content = NSAttributedString()
-  var plainText = ""   // grid cells: raw candidate text for highlight re-rendering
+  var normalContent = NSAttributedString()
   var highlighted = false
   var selectableIndex: Int?   // nil = preedit / digit label / decoration
   var isDigitLabel = false
@@ -1088,7 +1087,7 @@ private final class ChevronView: FlippedView {
 }
 
 private struct GridCell {
-  let text: String
+  let content: NSAttributedString
   let globalIndex: Int
   let width: CGFloat
 }
@@ -1119,23 +1118,21 @@ extension SquirrelPanel {
     var cur: [GridCell] = []
     var curW: CGFloat = 0
     for item in flat {
-      var w = NSAttributedString(string: item.text, attributes: theme.attrs).size().width
-      var text = item.text
+      let content = NSAttributedString(string: item.text, attributes: theme.attrs)
+      let w = content.size().width
       if w + cellPad > rowW {
         // Lone-wide cell: truncate to the row (keep the tail — raw input reads
         // right-to-left from the caret) and occupy the row alone.
         let display = truncatedTextTail(item.text, attrs: theme.attrs, maxWidth: rowW - cellPad)
-        text = display.string
-        w = display.size().width
         if !cur.isEmpty { rows.append(cur); cur = []; curW = 0 }
-        rows.append([GridCell(text: text, globalIndex: item.index, width: w)])
+        rows.append([GridCell(content: display, globalIndex: item.index, width: display.size().width)])
         continue
       }
       if !cur.isEmpty && (cur.count == maxColumns || curW + gap + cellPad + w > rowW) {
         rows.append(cur); cur = []; curW = 0
       }
       curW += (cur.isEmpty ? 0 : gap) + cellPad + w
-      cur.append(GridCell(text: text, globalIndex: item.index, width: w))
+      cur.append(GridCell(content: content, globalIndex: item.index, width: w))
     }
     if !cur.isEmpty { rows.append(cur) }
     gridCells = rows
@@ -1221,9 +1218,13 @@ extension SquirrelPanel {
   /// dropped from the stream, only from this row. Budget = the row's usable
   /// content width (collapsed: space right of the caret; expanded: panel width).
   private struct StripPack {
-    var preeditCap: CGFloat? = nil
-    var cellCaps: [Int: CGFloat] = [:]   // fixed slots for cells that must truncate (cell 0 case)
-    var visibleCount = 0
+    struct Item {
+      let content: NSAttributedString
+      let width: CGFloat   // Truncated text keeps its full slot.
+    }
+    var preedit: Item?
+    var cells: [Item] = []
+    var width: CGFloat = 0
   }
 
   private func expandedPanelWidth(theme: SquirrelTheme) -> CGFloat {
@@ -1238,37 +1239,34 @@ extension SquirrelPanel {
   }
 
   private func packStrip(theme: SquirrelTheme, budget: CGFloat, includeChevron: Bool) -> StripPack {
-    var pack = StripPack()
-    var used = includeChevron ? compactOverhead(theme: theme) : stripContentInset * 2
+    var pack = StripPack(width: includeChevron ? compactOverhead(theme: theme) : stripContentInset * 2)
     if !preedit.isEmpty {
-      let pw = preeditCellContent(theme: theme).size().width
-      let cap = max(40, budget - used - 40)   // leave a minimal candidate slot
-      pack.preeditCap = pw > cap ? cap : nil
-      used += min(pw, pack.preeditCap ?? pw) + 10
+      let content = preeditCellContent(theme: theme)
+      let width = content.size().width
+      let cap = max(40, budget - pack.width - 40)
+      let display = width > cap ? preeditCellContent(theme: theme, cap: cap) : content
+      pack.preedit = .init(content: display, width: min(width, cap))
+      pack.width += min(width, cap) + 10
     }
     let gap = includeChevron ? collapsedGap(theme: theme) : gridGap
     let labelWidth = theme.digitWidth + labelGap
-    for i in 0..<min(candidates.count, maxColumns) {
-      let cw = labelWidth +
-               NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
-      let slot = budget - used
-      if i == 0 {
-        pack.visibleCount = 1
-        if cw > slot { pack.cellCaps[i] = max(40, slot - labelWidth) }
-      } else if cw > slot {
-        break   // doesn't fit → this and all later cells continue in the flow below
-      } else {
-        pack.visibleCount += 1
+    for text in candidates.prefix(maxColumns) {
+      let content = NSAttributedString(string: text, attributes: theme.attrs)
+      let width = content.size().width
+      let spacing = pack.cells.isEmpty ? 0 : gap
+      let available = budget - pack.width - spacing - labelWidth
+      if width > available {
+        guard pack.cells.isEmpty else { break }
+        let slot = max(40, available)
+        let display = truncatedTextTail(text, attrs: theme.attrs, maxWidth: slot)
+        pack.cells.append(.init(content: display, width: slot))
+        pack.width += labelWidth + min(width, slot)
+        break
       }
-      used += cw + gap
+      pack.cells.append(.init(content: content, width: width))
+      pack.width += spacing + labelWidth + width
     }
     return pack
-  }
-
-  private func storeStripPack(_ pack: StripPack) {
-    collapsedPreeditCap = pack.preeditCap
-    collapsedCaps = pack.cellCaps
-    stripVisibleCount = pack.visibleCount
   }
 
   func preeditCellContent(theme: SquirrelTheme, cap: CGFloat? = nil) -> NSAttributedString {
@@ -1283,24 +1281,6 @@ extension SquirrelPanel {
   /// Collapsed-mode inter-candidate gap: at least one full character wide.
   func collapsedGap(theme: SquirrelTheme) -> CGFloat {
     max(12, ceil(theme.font.pointSize))
-  }
-
-  /// Width of the compact strip content: preedit + candidates + fixed gaps (+ chevron when collapsed).
-  func stripContentWidth(theme: SquirrelTheme) -> CGFloat {
-    var w = compactOverhead(theme: theme)
-    if !preedit.isEmpty {
-      let pw = preeditCellContent(theme: theme).size().width
-      w += min(collapsedPreeditCap ?? pw, pw) + 10
-    }
-    let gap = collapsedGap(theme: theme)
-    let n = min(candidates.count, stripVisibleCount)   // only the cells row 0 actually shows
-    for i in 0..<n {
-      let tw = NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
-      w += theme.digitWidth + labelGap
-      w += min(collapsedCaps[i] ?? tw, tw)
-      if i < n - 1 { w += gap }
-    }
-    return w
   }
 
   /// Measured height of a representative candidate line (font metrics alone overestimate
@@ -1374,22 +1354,17 @@ extension SquirrelPanel {
     stripRow.subviews.forEach { $0.removeFromSuperview() }
     let inset = stripContentInset
     var x = inset
-    if !preedit.isEmpty {
-      let content = preeditCellContent(theme: theme, cap: collapsedPreeditCap)
+    if let item = stripPack.preedit {
       let cell = CellView()
-      cell.content = content
+      cell.content = item.content
       cell.selectableIndex = nil
-      cell.frame = NSRect(x: x, y: 0, width: collapsedPreeditCap ?? content.size().width, height: stripHeight)
+      cell.frame = NSRect(x: x, y: 0, width: item.width, height: stripHeight)
       stripRow.addSubview(cell)
       x += cell.frame.width + 10
     }
-    let candCount = candidates.count
-    let stripCount = min(candCount, stripVisibleCount)   // row 0 shows only the cells that fit
+    let stripCount = stripVisibleCount
     let reserve = theme.digitWidth + labelGap
-    let contents = (0..<stripCount).map {
-      truncatedTextTail(candidates[$0], attrs: theme.attrs, maxWidth: collapsedCaps[$0] ?? .infinity)
-    }
-    let widths = contents.indices.map { collapsedCaps[$0] ?? contents[$0].size().width }
+    let widths = stripPack.cells.map(\.width)
     let minimumGap = collapsedGap(theme: theme)
     let startX = x
     var offsets: [[CGFloat]] = []
@@ -1410,7 +1385,8 @@ extension SquirrelPanel {
       // Labels are external sibling views (added by refreshGridSelection); the pill
       // still covers their zone via labelExtent. Strip shows labels only while the
       // pill is on the strip row.
-      cell.content = contents[i]
+      cell.normalContent = stripPack.cells[i].content
+      cell.content = cell.normalContent
       // Capped cells keep the reserved slot width (not the truncated text width):
       // the panel stays pinned at the cap instead of collapsing below it.
       let cw = widths[i]
@@ -1472,8 +1448,8 @@ extension SquirrelPanel {
                           width: clip.frame.width, height: stripHeight)
         for (col, gc) in row.enumerated() {
           let cell = CellView()
-          cell.plainText = gc.text
-          cell.content = NSAttributedString(string: gc.text, attributes: theme.attrs)
+          cell.normalContent = gc.content
+          cell.content = gc.content
           cell.selectableIndex = gc.globalIndex
           cell.frame = NSRect(x: pillPadX + offsets[rowIdx + 1][col] + reserve, y: 0, width: gc.width, height: stripHeight)
           rv.addSubview(cell)
@@ -1550,21 +1526,25 @@ extension SquirrelPanel {
     scrollOffset = 0
     gridGeneration += 1
     expandTransitioning = true
+    var prepared: StripPack?
     if target == .next {
       // Removing the chevron may bring the next candidate onto the first row.
       let next = stripVisibleCount
       currentScreen()
       let theme = view.currentTheme
       let pack = packStrip(theme: theme, budget: expandedPanelWidth(theme: theme), includeChevron: false)
-      if next < pack.visibleCount {
+      prepared = pack
+      if next < pack.cells.count {
         if inputController?.highlightCandidateOnPage(next) == true { return }
       } else {
         selRow = 1
-        selCol = next - pack.visibleCount
+        selCol = next - pack.cells.count
       }
     } else if !on {
       currentScreen()
-      let visible = compactStripPack(theme: view.currentTheme).visibleCount
+      let pack = compactStripPack(theme: view.currentTheme)
+      prepared = pack
+      let visible = pack.cells.count
       // Highlighting through Rime also refreshes the panel. Don't redraw with
       // the old index or let Space commit a candidate hidden by the chevron.
       if visible > 0, index >= visible,
@@ -1572,7 +1552,7 @@ extension SquirrelPanel {
         return
       }
     }
-    refreshPanel(highlighted: index)
+    refreshPanel(highlighted: index, prepared: prepared)
   }
 
   // MARK: Keyboard navigation
@@ -1794,8 +1774,7 @@ extension SquirrelPanel {
         let active = selRow == 0 && sel == index
         if active { selected = cell }
         cell.highlighted = active
-        cell.content = truncatedTextTail(candidates[sel], attrs: active ? theme.highlightedAttrs : theme.attrs,
-                                         maxWidth: collapsedCaps[sel] ?? .infinity)
+        cell.content = active ? NSAttributedString(string: cell.normalContent.string, attributes: theme.highlightedAttrs) : cell.normalContent
         cell.needsDisplay = true
         cells.append((cell, sel + 1))
       }
@@ -1810,8 +1789,7 @@ extension SquirrelPanel {
         let active = isSelRow && selCol == colIdx
         if active { selected = cell }
         cell.highlighted = active
-        cell.content = NSAttributedString(string: cell.plainText,
-                                          attributes: active ? theme.highlightedAttrs : theme.attrs)
+        cell.content = active ? NSAttributedString(string: cell.normalContent.string, attributes: theme.highlightedAttrs) : cell.normalContent
         cell.needsDisplay = true
         cells.append((cell, colIdx + 1))
       }
