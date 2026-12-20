@@ -63,7 +63,7 @@ final class SquirrelPanel: NSPanel {
   private let chevronGap: CGFloat = 6
   private let pillPadX: CGFloat = 7   // horizontal outset of the highlight pill beyond its text
   private let pillMargin: CGFloat = 2   // pill edge -> panel edge, matching the vertical clearance
-  private var labelGap: CGFloat { expanded ? 2 : 4 }
+  private let labelGap: CGFloat = 6
   private let maxColumns = 7
   private var gridGap: CGFloat { pillPadX + 1 }
 
@@ -1092,15 +1092,24 @@ private final class CellView: NSView {
   var digitLabel: CellView?   // text cell -> its sibling label view (for coupled FLIP animation)
   var externalPill = false   // strip cells: the pill is a dedicated animated layer (stripPillLayer), not drawn here
 
+  func pillFrame(for size: NSSize) -> NSRect {
+    let height = size.height + 4
+    return NSRect(x: frame.minX - 7 - labelExtent,
+                  y: (frame.height - height) / 2,
+                  width: size.width + 14 + labelExtent, height: height)
+  }
+
+  func containsCandidate(x: CGFloat) -> Bool {
+    return x >= frame.minX - 5 - labelExtent && x <= frame.maxX + 5
+  }
+
   override var isFlipped: Bool { true }
 
   override func draw(_ dirtyRect: NSRect) {
     guard let theme else { return }
     let size = content.size()
     if highlighted, selectableIndex != nil, !externalPill, let color = theme.highlightedBackColor {
-      let pillH = size.height + 4
-      let pill = NSRect(x: -7 - labelExtent, y: (frame.height - pillH) / 2,
-                        width: size.width + 14 + labelExtent, height: pillH)
+      let pill = pillFrame(for: size).offsetBy(dx: -frame.minX, dy: 0)
       color.setFill()
       let radius = max(2, theme.hilitedCornerRadius)
       NSBezierPath(roundedRect: pill, xRadius: radius, yRadius: radius).fill()
@@ -1188,17 +1197,8 @@ extension SquirrelPanel {
 
   // MARK: Layout math
 
-  // Short words share text centers, including on a partial last row. Only a
-  // row containing a wider word needs to redistribute its available space.
-  private func columnOffsets(width: CGFloat, widths: [CGFloat], reserve: CGFloat) -> [CGFloat] {
-    guard let widest = widths.max() else { return [] }
-    let pitch = (width + gridGap) / CGFloat(maxColumns)
-    if reserve + widest + gridGap <= pitch {
-      // Center the text independently of its leading shortcut label.
-      let textWidth = pitch - reserve - gridGap
-      return widths.indices.map { CGFloat($0) * pitch + (textWidth - widths[$0]) / 2 }
-    }
-    guard widths.count > 1 else { return [0] }
+  private func flowOffsets(width: CGFloat, widths: [CGFloat], reserve: CGFloat) -> [CGFloat] {
+    guard widths.count > 1 else { return widths.map { _ in 0 } }
     let occupied = widths.reduce(0, +) + reserve * CGFloat(widths.count)
     let gap = max(gridGap, (width - occupied) / CGFloat(widths.count - 1))
     var offset: CGFloat = 0
@@ -1208,18 +1208,62 @@ extension SquirrelPanel {
     }
   }
 
-  /// Digit labels live in their OWN sibling views next to the candidate text, never
-  /// inside the same attributed string — so toggling labels never reflows the text.
-  func digitLabelWidth(_ n: Int, theme: SquirrelTheme) -> CGFloat {
-    NSAttributedString(string: "\(n)", attributes: theme.labelAttrs).size().width
+  // Measure all aligned rows together, including offscreen rows so scrolling
+  // doesn't move the columns. Long-word rows keep their own flow spacing.
+  private func columnOffsets(width: CGFloat, rows: [[CGFloat]], reserve: CGFloat, limit: CGFloat) -> [[CGFloat]] {
+    var aligned = Set<Int>()
+    var widest: [CGFloat] = []
+    for (index, row) in rows.enumerated() where !row.isEmpty {
+      guard row.allSatisfy({ $0 <= limit }) else { continue }
+      var proposed = widest
+      for (col, w) in row.enumerated() {
+        if col == proposed.count { proposed.append(w) }
+        else { proposed[col] = max(proposed[col], w) }
+      }
+      let needed = proposed.reduce(0, +) + CGFloat(proposed.count) * (reserve + gridGap) - gridGap
+      guard needed <= width else { continue }
+      widest = proposed
+      aligned.insert(index)
+    }
+
+    // Aim for equal center spacing. Bound each position by the previous word
+    // and the space needed for all remaining words, labels and minimum gaps.
+    var starts = Array(repeating: CGFloat.zero, count: widest.count)
+    if widest.count > 1, let first = widest.first, let last = widest.last {
+      // Keep the seven-column rhythm even when only a partial row qualifies.
+      let pitch = (width - reserve - (first + last) / 2) / CGFloat(maxColumns - 1)
+      var remaining = widest.reduce(0, +) + CGFloat(widest.count) * (reserve + gridGap) - gridGap
+      var minimum: CGFloat = 0
+      for (col, w) in widest.enumerated() {
+        let ideal = CGFloat(col) * pitch + (first - w) / 2
+        starts[col] = max(minimum, min(ideal, width - remaining))
+        let advance = w + reserve + gridGap
+        remaining -= advance
+        minimum = starts[col] + advance
+      }
+    }
+    return rows.enumerated().map { index, row in
+      guard aligned.contains(index) else { return flowOffsets(width: width, widths: row, reserve: reserve) }
+      return row.indices.map { starts[$0] + (widest[$0] - row[$0]) / 2 }
+    }
   }
 
-  /// Width permanently reserved for the external digit label (max over digits + gap),
-  /// so label visibility never changes column geometry.
+  private func digitAttributes(theme: SquirrelTheme, highlighted: Bool = false) -> [NSAttributedString.Key: Any] {
+    var attrs = highlighted ? theme.labelHighlightedAttrs : theme.labelAttrs
+    let size = max(theme.labelFont.pointSize, theme.font.pointSize * 0.875)
+    attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+    if let baseline = attrs[.baselineOffset] as? CGFloat {
+      attrs[.baselineOffset] = baseline - (size - theme.labelFont.pointSize) / 2.5
+    }
+    return attrs
+  }
+
+  func digitLabelWidth(_ n: Int, theme: SquirrelTheme) -> CGFloat {
+    NSAttributedString(string: "\(n)", attributes: digitAttributes(theme: theme)).size().width
+  }
+
   func labelReserve(theme: SquirrelTheme) -> CGFloat {
-    var widest: CGFloat = 0
-    for n in 1...9 { widest = max(widest, digitLabelWidth(n, theme: theme)) }
-    return widest + labelGap
+    digitLabelWidth(1, theme: theme) + labelGap
   }
 
   /// Plain candidate text, ellipsized to maxWidth when finite. Never contains a label.
@@ -1443,7 +1487,17 @@ extension SquirrelPanel {
     let widths = contents.indices.map { collapsedCaps[$0] ?? contents[$0].size().width }
     let minimumGap = collapsedGap(theme: theme)
     let startX = x
-    let offsets = expanded ? columnOffsets(width: stripW - inset - startX, widths: widths, reserve: reserve) : []
+    var offsets: [[CGFloat]] = []
+    if expanded {
+      let gridWidths = gridCells.map { $0.map(\.width) }
+      // A non-inline preedit leaves less space for the first row only.
+      let rows = [preedit.isEmpty ? widths : []] + gridWidths
+      offsets = columnOffsets(width: stripW - 2 * inset, rows: rows, reserve: reserve,
+                              limit: theme.font.pointSize * 3.5)
+      if !preedit.isEmpty {
+        offsets[0] = flowOffsets(width: stripW - inset - startX, widths: widths, reserve: reserve)
+      }
+    }
     var cellLefts: [Int: CGFloat] = [:]
     for i in 0..<stripCount {
       let cell = CellView()
@@ -1459,7 +1513,7 @@ extension SquirrelPanel {
       // the panel stays pinned at the cap instead of collapsing below it.
       let cw = widths[i]
       let labelWidth = expanded ? reserve : cell.labelExtent
-      let left = expanded ? startX + offsets[i] : x
+      let left = expanded ? startX + offsets[0][i] : x
       cell.frame = NSRect(x: left + labelWidth, y: 0,
                           width: cw, height: stripHeight)
       x = cell.frame.maxX + (i < stripCount - 1 ? minimumGap : 0)
@@ -1515,15 +1569,13 @@ extension SquirrelPanel {
         let rv = FlippedView()
         rv.frame = NSRect(x: 0, y: CGFloat(rowIdx + 1) * stripHeight - scrollOffset,
                           width: clip.frame.width, height: stripHeight)
-        let contentW = rv.frame.width - pillPadX * 2
-        let offsets = columnOffsets(width: contentW, widths: row.map(\.width), reserve: reserve)
         for (col, gc) in row.enumerated() {
           let cell = CellView()
           cell.theme = theme
           cell.plainText = gc.text
           cell.content = NSAttributedString(string: gc.text, attributes: theme.attrs)
           cell.selectableIndex = gc.globalIndex
-          cell.frame = NSRect(x: pillPadX + offsets[col] + reserve, y: 0, width: gc.width, height: stripHeight)
+          cell.frame = NSRect(x: pillPadX + offsets[rowIdx + 1][col] + reserve, y: 0, width: gc.width, height: stripHeight)
           rv.addSubview(cell)
         }
         clip.addSubview(rv)
@@ -1686,12 +1738,9 @@ extension SquirrelPanel {
         label.isDigitLabel = true
         label.theme = theme
         label.selectableIndex = nil
-        let active = cell.highlighted
         label.content = NSAttributedString(string: "\(number)",
-                                           attributes: active ? theme.labelHighlightedAttrs : theme.labelAttrs)
-        // +1pt down: digit glyphs are smaller than candidate glyphs; baseline-centering
-        // reads slightly high, so nudge the label container down 1pt (2px @2x).
-        label.frame = NSRect(x: cell.frame.minX - labelGap - lw, y: 1, width: lw, height: stripHeight)
+                                           attributes: digitAttributes(theme: theme, highlighted: cell.highlighted))
+        label.frame = NSRect(x: cell.frame.minX - labelGap - lw, y: 0, width: lw, height: stripHeight)
         parent.addSubview(label)
         cell.digitLabel = label
       }
@@ -1730,10 +1779,10 @@ extension SquirrelPanel {
       // the pill must still hide/show.
       if selRow == 0, let hlCell = stripRowView.subviews.lazy.compactMap({ $0 as? CellView }).first(where: { $0.highlighted }),
          let color = theme.highlightedBackColor {
-        let size = hlCell.content.size()
-        let pillW = size.width + 14 + hlCell.labelExtent
-        let pillH = size.height + 4
-        let pillX = hlCell.frame.minX - 7 - hlCell.labelExtent   // pill's LEFT edge in stripRow coords
+        let pill = hlCell.pillFrame(for: hlCell.content.size())
+        let pillW = pill.width
+        let pillH = pill.height
+        let pillX = pill.minX
         let layer = stripPillLayer ?? CALayer()
         if layer.superlayer == nil {
           stripRowView.wantsLayer = true
@@ -1762,7 +1811,7 @@ extension SquirrelPanel {
             anim.duration = slideDuration
             anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
             anim.isRemovedOnCompletion = true
-            layer.add(anim, forKey: "pill")
+            layer.add(anim, forKey: keyPath)
           }
         }
         lastStripPillIndex = index
@@ -1826,7 +1875,7 @@ extension SquirrelPanel {
       }
       for case let cell as CellView in stripRowView.subviews where !cell.isDigitLabel {
         guard let sel = cell.selectableIndex else { continue }
-        if localX >= cell.frame.minX - 5 - cell.labelExtent && localX <= cell.frame.maxX + 5 {
+        if cell.containsCandidate(x: localX) {
           return (0, sel)
         }
       }
@@ -1838,7 +1887,7 @@ extension SquirrelPanel {
     let localX = point.x - clip.frame.origin.x
     for (colIdx, sub) in gridRowViews[rowIdx].subviews.enumerated() {
       guard let cell = sub as? CellView, !cell.isDigitLabel, cell.selectableIndex != nil else { continue }
-      if localX >= cell.frame.minX - 5 - cell.labelExtent && localX <= cell.frame.maxX + 5 {
+      if cell.containsCandidate(x: localX) {
         return (rowIdx + 1, colIdx)
       }
     }
