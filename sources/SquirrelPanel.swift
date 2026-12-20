@@ -49,6 +49,10 @@ final class SquirrelPanel: NSPanel {
   private let selectionPill = CALayer()
   private let exitingPill = CALayer()
   private var pillSelection: (row: Int, col: Int)?
+  private weak var highlightedCell: CellView?
+  private weak var numberedRow: NSView?
+  private var pendingHighlight: DispatchWorkItem?
+  private var stripHighlightRequest: (position: NSRect, theme: SquirrelTheme)?
   private let navigationDuration: CFTimeInterval = 0.09
   private var horizontalStep = 0
   private var stripPack = StripPack()
@@ -258,6 +262,18 @@ final class SquirrelPanel: NSPanel {
 
   // swiftlint:disable:next function_parameter_count
   func update(preedit: String, selRange: NSRange, caretPos: Int, candidates: [String], comments: [String], labels: [String], highlighted index: Int, page: Int, pageSize: Int, lastPage: Bool) {
+    // Ordinary typing can change later pages even if the visible candidates match.
+    // Only reuse the grid during a synchronous highlight-only request.
+    if let request = stripHighlightRequest, isVisible, request.position == position,
+       request.theme === view.currentTheme, stripPack.cells.indices.contains(index),
+       self.page == page, self.pageSize == pageSize, self.lastPage == lastPage,
+       self.preedit == preedit, self.selRange == selRange, self.caretPos == caretPos,
+       self.candidates == candidates, self.comments == comments, self.labels == labels {
+      self.index = index
+      cursorIndex = index
+      moveSelection(row: 0, col: index)
+      return
+    }
     let previousPage = self.page
     self.preedit = preedit
     self.selRange = selRange
@@ -1046,11 +1062,19 @@ private class FlippedView: NSView {
 private final class CellView: NSView {
   var content = NSAttributedString()
   var normalContent = NSAttributedString()
-  var highlighted = false
   var selectableIndex: Int?   // nil = preedit / digit label / decoration
   var isDigitLabel = false
   var labelExtent: CGFloat = 0   // width(+gap) of the external digit-label zone to the left; the pill covers it
   var digitLabel: CellView?   // text cell -> its sibling label view (for coupled FLIP animation)
+
+  func setHighlighted(_ active: Bool, theme: SquirrelTheme) {
+    content = active ? NSAttributedString(string: normalContent.string, attributes: theme.highlightedAttrs) : normalContent
+    needsDisplay = true
+    if let label = digitLabel {
+      label.content = active ? NSAttributedString(string: label.normalContent.string, attributes: theme.highlightedDigitAttrs) : label.normalContent
+      label.needsDisplay = true
+    }
+  }
 
   func pillFrame(for size: NSSize) -> NSRect {
     let height = size.height + 4
@@ -1351,6 +1375,7 @@ extension SquirrelPanel {
       }
     }
 
+    if numberedRow === stripRow { numberedRow = nil }
     stripRow.subviews.forEach { $0.removeFromSuperview() }
     let inset = stripContentInset
     var x = inset
@@ -1573,7 +1598,8 @@ extension SquirrelPanel {
 
   private func moveSelection(row: Int, col: Int) {
     if row == 0 && col != index {
-      // Rime refreshes the panel synchronously, including the scroll reset.
+      stripHighlightRequest = (position, view.currentTheme)
+      defer { stripHighlightRequest = nil }
       _ = inputController?.highlightCandidateOnPage(col)
       return
     }
@@ -1630,32 +1656,38 @@ extension SquirrelPanel {
 
   // MARK: Hit testing & geometry
 
-  /// Attach/detach the external digit labels for one row of cells. Text frames never
-  /// move — only label views appear/disappear, and the pill covers their zone via
-  /// labelExtent. Number labels follow the selection: only the pill's row shows them.
-  private func syncDigitLabels(_ cells: [(cell: CellView, number: Int)], in parent: NSView, show: Bool, theme: SquirrelTheme) {
-    for case let label as CellView in parent.subviews where label.isDigitLabel {
-      label.removeFromSuperview()
+  private func candidateCells(in row: NSView) -> [CellView] {
+    row.subviews.compactMap { subview in
+      guard let cell = subview as? CellView, cell.selectableIndex != nil else { return nil }
+      return cell
     }
-    for (cell, number) in cells {
-      cell.digitLabel = nil
-      cell.labelExtent = show ? theme.digitWidth + labelGap : 0
-      if show {
-        let lw = theme.digitWidth
-        let label = CellView()
-        label.isDigitLabel = true
-        label.selectableIndex = nil
-        label.content = NSAttributedString(string: "\(number)",
-                                           attributes: cell.highlighted ? theme.highlightedDigitAttrs : theme.digitAttrs)
-        label.frame = NSRect(x: cell.frame.minX - labelGap - lw, y: 0, width: lw, height: stripHeight)
-        parent.addSubview(label)
-        cell.digitLabel = label
+  }
+
+  private func syncDigitLabels(_ cells: [CellView], in row: NSView, theme: SquirrelTheme) {
+    guard numberedRow !== row else { return }
+    if let previous = numberedRow {
+      for cell in candidateCells(in: previous) {
+        cell.digitLabel?.removeFromSuperview()
+        cell.digitLabel = nil
+        cell.labelExtent = 0
       }
-      cell.needsDisplay = true
+    }
+    numberedRow = row
+    for (col, cell) in cells.enumerated() {
+      cell.labelExtent = theme.digitWidth + labelGap
+      let label = CellView()
+      label.isDigitLabel = true
+      label.normalContent = NSAttributedString(string: "\(col + 1)", attributes: theme.digitAttrs)
+      label.content = label.normalContent
+      label.frame = NSRect(x: cell.frame.minX - cell.labelExtent, y: 0, width: theme.digitWidth, height: stripHeight)
+      row.addSubview(label)
+      cell.digitLabel = label
     }
   }
 
   private func clearPill() {
+    pendingHighlight?.cancel()
+    pendingHighlight = nil
     exitingPill.removeAllAnimations()
     exitingPill.removeFromSuperlayer()
     selectionPill.removeAllAnimations()
@@ -1765,61 +1797,36 @@ extension SquirrelPanel {
     CATransaction.begin()
     CATransaction.setDisableActions(true)   // label frames must not implicitly animate
     defer { CATransaction.commit() }
-    var selected: CellView?
     let theme = view.currentTheme
-    if let stripRowView {
-      var cells: [(CellView, Int)] = []
-      for case let cell as CellView in stripRowView.subviews where !cell.isDigitLabel {
-        guard let sel = cell.selectableIndex else { continue }
-        let active = selRow == 0 && sel == index
-        if active { selected = cell }
-        cell.highlighted = active
-        cell.content = active ? NSAttributedString(string: cell.normalContent.string, attributes: theme.highlightedAttrs) : cell.normalContent
-        cell.needsDisplay = true
-        cells.append((cell, sel + 1))
-      }
-      syncDigitLabels(cells, in: stripRowView, show: selRow == 0, theme: theme)
-
-    }
-    for (rowIdx, rv) in gridRowViews.enumerated() {
-      let isSelRow = selRow == rowIdx + 1
-      var cells: [(CellView, Int)] = []
-      for (colIdx, sub) in rv.subviews.enumerated() {
-        guard let cell = sub as? CellView, !cell.isDigitLabel else { continue }
-        let active = isSelRow && selCol == colIdx
-        if active { selected = cell }
-        cell.highlighted = active
-        cell.content = active ? NSAttributedString(string: cell.normalContent.string, attributes: theme.highlightedAttrs) : cell.normalContent
-        cell.needsDisplay = true
-        cells.append((cell, colIdx + 1))
-      }
-      syncDigitLabels(cells, in: rv, show: isSelRow, theme: theme)
-    }
-    guard let selected else { clearPill(); return }
+    let gridRow = gridRowViews.indices.contains(selRow - 1) ? gridRowViews[selRow - 1] : nil
+    guard let row = selRow == 0 ? stripRowView : gridRow else { clearPill(); return }
+    let cells = candidateCells(in: row)
     let column = selRow == 0 ? index : selCol
+    let selected = cells.indices.contains(column) ? cells[column] : nil
+    if highlightedCell !== selected {
+      pendingHighlight?.cancel()
+      pendingHighlight = nil
+      highlightedCell?.setHighlighted(false, theme: theme)
+      highlightedCell = selected
+    }
+    syncDigitLabels(cells, in: row, theme: theme)
+    guard let selected else { clearPill(); return }
     if let previous = pillSelection, previous.row != selRow || previous.col != column {
-      // Keep the destination readable until the moving background reaches it.
-      let text = selected.content
-      let digit = selected.digitLabel?.content
-      selected.content = NSAttributedString(string: text.string, attributes: theme.attrs)
-      if let digit {
-        selected.digitLabel?.content = NSAttributedString(string: digit.string, attributes: theme.digitAttrs)
+      // Cancel the old color change if another key arrives before the pill.
+      let change = DispatchWorkItem { [weak selected] in
+        selected?.setHighlighted(true, theme: theme)
       }
-      DispatchQueue.main.asyncAfter(deadline: .now() + navigationDuration * 0.55) { [weak selected] in
-        guard let selected, selected.highlighted else { return }
-        selected.content = text
-        selected.needsDisplay = true
-        if let digit {
-          selected.digitLabel?.content = digit
-          selected.digitLabel?.needsDisplay = true
-        }
-      }
+      pendingHighlight = change
+      DispatchQueue.main.asyncAfter(deadline: .now() + navigationDuration * 0.55, execute: change)
+    } else {
+      selected.setHighlighted(true, theme: theme)
     }
     movePill(to: selected, column: column, theme: theme, slideDuration: slideDuration)
   }
 
   func ensureGridRowVisible(_ row: Int) {
     guard row >= 0, let clip = gridClipView else { return }
+    let previousOffset = scrollOffset
     let visibleH = clip.frame.height   // whole panel height (unified list)
     let rowTop = CGFloat(row) * stripHeight   // row 0 is the strip row
     if rowTop < scrollOffset {
@@ -1827,7 +1834,7 @@ extension SquirrelPanel {
     } else if rowTop + stripHeight > scrollOffset + visibleH {
       scrollOffset = rowTop + stripHeight - visibleH
     }
-    applyScroll()
+    if previousOffset != scrollOffset { applyScroll() }
   }
 
   func applyScroll() {
