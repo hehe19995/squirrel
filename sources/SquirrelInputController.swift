@@ -100,16 +100,12 @@ final class SquirrelInputController: IMKInputController {
 
       let keyCode = event.keyCode
 
-      // Expanded candidate grid: intercept arrow keys before rime consumes them.
-      // Collapsed ↓ expands; expanded arrows navigate rows/columns; ↑ on the strip row collapses.
+      // Intercept candidate navigation before Rime can move beyond the visible strip.
+      // Down opens directly on row two; Up on the strip collapses.
       if let panel = NSApp.squirrelAppDelegate.panel, panel.gridKeysActive {
         switch keyCode {
         case 125:  // ↓
-          if panel.expanded {
-            panel.gridKeyDown()
-          } else {
-            panel.setExpanded(true)
-          }
+          panel.gridKeyDown()
           return true
         case 126:  // ↑
           if panel.expanded {
@@ -117,9 +113,9 @@ final class SquirrelInputController: IMKInputController {
             return true
           }
         case 123, 124:  // ← →
-          if panel.expanded {
+          if panel.expanded || modifiers.isDisjoint(with: [.shift, .option, .control, .command]) {
             panel.gridKeyHorizontal(left: keyCode == 123)
-            return true
+            return true  // Consume boundary presses too, without paging.
           }
         case 36, 49:  // Return / Space commit the grid selection when one is active
           if panel.expanded && panel.gridSelectionActive {
