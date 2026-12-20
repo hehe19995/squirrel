@@ -57,7 +57,6 @@ final class SquirrelPanel: NSPanel {
   private var gridGeneration = 0
   private var chevronPressed = false
   private var stripHeight: CGFloat = 0
-  private var gridRowHeight: CGFloat = 0   // == stripHeight: unified row pitch
   private let gridVisibleRows = 4
   private var scrollOffset: CGFloat = 0
   private var selRow = 0   // 0 = strip row; 1... = grid rows
@@ -66,7 +65,6 @@ final class SquirrelPanel: NSPanel {
   private let expandedWidth: CGFloat = 480
   private let gridFetchCount = 120
   private let chevronSize = NSSize(width: 16, height: 16)
-  private let chevronGap: CGFloat = 6
   private let pillPadX: CGFloat = 7   // horizontal outset of the highlight pill beyond its text
   private let pillMargin: CGFloat = 2   // pill edge -> panel edge, matching the vertical clearance
   private let labelGap: CGFloat = 6
@@ -179,7 +177,7 @@ final class SquirrelPanel: NSPanel {
     case .mouseExited:
       acceptsMouseMovedEvents = false
       if cursorIndex != index {
-        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
+        refreshPanel(highlighted: index)
       }
       pagingUp = nil
     case .mouseMoved:
@@ -202,7 +200,7 @@ final class SquirrelPanel: NSPanel {
       }
       let (index, _, _) = view.click(at: mousePosition())
       if let index = index, cursorIndex != index && index >= 0 && index < candidates.count {
-        update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
+        refreshPanel(highlighted: index)
       }
     case .scrollWheel:
       if expanded && linear && !vertical {
@@ -259,26 +257,28 @@ final class SquirrelPanel: NSPanel {
     selCol = 0
   }
 
-  // swiftlint:disable:next cyclomatic_complexity function_parameter_count
-  func update(preedit: String, selRange: NSRange, caretPos: Int, candidates: [String], comments: [String], labels: [String], highlighted index: Int, page: Int, pageSize: Int, lastPage: Bool, update: Bool) {
+  // swiftlint:disable:next function_parameter_count
+  func update(preedit: String, selRange: NSRange, caretPos: Int, candidates: [String], comments: [String], labels: [String], highlighted index: Int, page: Int, pageSize: Int, lastPage: Bool) {
     let previousPage = self.page
-    if update {
-      self.preedit = preedit
-      self.selRange = selRange
-      self.caretPos = caretPos
-      self.candidates = candidates.map { $0.precomposedStringWithCanonicalMapping }
-      self.comments = comments
-      self.labels = labels
-      self.index = index
-      self.page = page
-      self.pageSize = pageSize
-      self.lastPage = lastPage
-      // Real content changes (typing/paging) reset the grid selection and scroll back
-      // to the top; highlight-only updates (update == false) preserve them.
-      selRow = 0
-      selCol = 0
-      scrollOffset = 0
-    }
+    self.preedit = preedit
+    self.selRange = selRange
+    self.caretPos = caretPos
+    self.candidates = candidates.map { $0.precomposedStringWithCanonicalMapping }
+    self.comments = comments.map { $0.precomposedStringWithCanonicalMapping }
+    self.labels = labels
+    self.index = index
+    self.page = page
+    self.pageSize = pageSize
+    self.lastPage = lastPage
+    selRow = 0
+    selCol = 0
+    scrollOffset = 0
+    refreshPanel(highlighted: index, previousPage: previousPage)
+  }
+
+  // Local hover and expansion changes reuse the current engine snapshot.
+  // swiftlint:disable:next cyclomatic_complexity
+  private func refreshPanel(highlighted index: Int, previousPage: Int? = nil) {
     cursorIndex = index
 
     if !candidates.isEmpty || !preedit.isEmpty {
@@ -338,8 +338,8 @@ final class SquirrelPanel: NSPanel {
         ""
       }
 
-      let candidate = candidates[i].precomposedStringWithCanonicalMapping
-      let comment = comments[i].precomposedStringWithCanonicalMapping
+      let candidate = candidates[i]
+      let comment = comments[i]
 
       let line = NSMutableAttributedString(string: theme.candidateFormat, attributes: labelAttrs)
       let candidateText = NSMutableAttributedString(string: candidate, attributes: attrs)
@@ -415,7 +415,7 @@ final class SquirrelPanel: NSPanel {
     view.suppressPills = customStripMode   // custom strip draws its own pills
     view.drawView(candidateRanges: candidateRanges, hilightedIndex: index, preeditRange: preeditRange, highlightedPreeditRange: highlightedPreeditRange,
                   canPageUp: customStripMode ? false : page > 0, canPageDown: customStripMode ? false : !lastPage)
-    if update && page != previousPage && isVisible {
+    if let previousPage, page != previousPage && isVisible {
       slideContent(forward: page > previousPage)
     }
     show()
@@ -644,7 +644,7 @@ private extension SquirrelPanel {
                             height: animateHeight ? panelRect.height : nil,
                             anchorBottom: animateHeight && panelRect.minY >= position.maxY)
     } else {
-      frameAnimator.snap(to: panelRect.origin, width: panelRect.size.width)
+      frameAnimator.stop()
       self.setFrame(panelRect, display: true)
     }
 
@@ -715,36 +715,16 @@ private extension SquirrelPanel {
       } else {
         frameAnimator.resizeObserver = { [weak self] size in
           guard let self, self.contentView != nil else { return }
-          // No CATransaction of our own here: the animator wraps this closure AND
-          // window.setFrame in ONE disabled-actions transaction (see apply(frame:to:)),
-          // so the layer commit and the window's new geometry are flushed together.
-          // Split across a display refresh, the compositor pairs the previous
-          // frame's window origin with the new layer height — the top edge then
-          // trails by the per-tick height delta (the ~14px dip/rebound).
-          // The content view is window-filled with a (0,0) origin — the window
-          // itself maintains that on every resize, so there is nothing to pin at
-          // that level. All transition geometry is handled one level down.
+          // The animator commits these changes and setFrame in one transaction.
           if let root = self.customRoot {
-            // The container never shrinks below the window: on expand it keeps the
-            // target size so rows are revealed as the window grows; on collapse it
-            // keeps the window size so the grid rows stay unclipped while the
-            // bottom edge rises to wipe them. Its TOP edge is pinned to the
-            // window's top edge: in window-filled contentView coords that is
-            // y = winH, so origin.y = winH - rootH.
+            // Pin the rows to the top and let the window reveal or clip them.
             let rootW = max(size.width, targetSize.width)
             let rootH = max(size.height, targetSize.height)
             root.frame = NSRect(x: 0, y: size.height - rootH, width: rootW, height: rootH)
           }
-          // The white panel follows the WINDOW: the SquirrelView draws the
-          // background inside its own bounds, so it is resized to fill the window
-          // every tick — the visible panel edge and the wipe edge coincide.
-          // Bounds size == frame size keeps the drawing scale 1:1; the layout
-          // never reads view.bounds (assembleCustomUI takes the target size
-          // explicitly), so resizing it per tick is safe.
-          let winW = size.width
-          let winH = size.height
-          self.view.frame = NSRect(x: 0, y: 0, width: winW, height: winH)
-          self.view.bounds = NSRect(origin: .zero, size: NSSize(width: winW, height: winH))
+          // Keep the background at the current window size without scaling.
+          self.view.frame = NSRect(origin: .zero, size: size)
+          self.view.bounds = NSRect(origin: .zero, size: size)
           self.view.needsDisplay = true
         }
       }
@@ -760,9 +740,7 @@ private extension SquirrelPanel {
       frameAnimator.resizeObserver = nil
     }
 
-    // The transition state ends only when the spring settles — consuming it at the
-    // end of show() let re-entrant updates mid-flight take the non-transition path
-    // (instant height resize fighting the spring = the decaying oscillation).
+    // Keep transition timing across re-entrant updates until the spring settles.
     frameAnimator.onSettle = { [weak self] in
       self?.expandTransitioning = false
     }
@@ -827,7 +805,7 @@ private extension SquirrelPanel {
   }
 }
 
-// MARK: - Jelly spring animations
+// MARK: - Panel entrance and paging
 
 private extension SquirrelPanel {
   /// Grow horizontally from the left edge without changing the panel height.
@@ -887,7 +865,7 @@ private final class SpringPositionAnimator: NSObject {
   private let widthDamping: CGFloat = 40  // ~critical damping
   private var widthElapsed: CFTimeInterval = 0
   private let widthCap: CFTimeInterval = 0.4   // cap must exceed the natural settle time, otherwise the tail snaps dead
-  // Height channel (top edge pinned; bottom edge springs down/up)
+  // Height changes independently of the edge anchored to the caret.
   private var targetHeight: CGFloat = 0
   private var currentHeight: CGFloat = 0
   private var heightVelocity: CGFloat = 0
@@ -983,13 +961,6 @@ private final class SpringPositionAnimator: NSObject {
     onSettle?()
   }
 
-  func snap(to point: CGPoint, width: CGFloat) {
-    stop()
-    currentX = point.x
-    currentY = point.y + (anchorBottom ? 0 : (window?.frame.height ?? 0))
-    currentWidth = width
-  }
-
   @available(macOS 14.0, *)
   @objc private func step(_ sender: CADisplayLink) {
     guard let window else { stop(); return }
@@ -1067,16 +1038,12 @@ private final class SpringPositionAnimator: NSObject {
 //
 // In horizontal linear mode the candidate strip is ALWAYS rendered by this custom
 // container (collapsed = compact spacing + chevron; expanded = space-between + grid).
-// One container, one selection state: exactly one active pill at any moment.
-// Expand/collapse transitions are true FLIP animations (per-cell slides), and the
-// grid rows fade/cascade inside the same container — no cross-system jumps.
-
 /// Flipped-coordinate container (y grows downward, matching SquirrelView).
 private class FlippedView: NSView {
   override var isFlipped: Bool { true }
 }
 
-/// One candidate/preedit cell: draws its own highlight pill + centered text.
+/// Candidate, preedit or label text. The selection layer is shared across rows.
 private final class CellView: NSView {
   var content = NSAttributedString()
   var plainText = ""   // grid cells: raw candidate text for highlight re-rendering
@@ -1136,10 +1103,9 @@ extension SquirrelPanel {
   /// into rows of at most `maxColumns` cells by natural width. A cell wider than a
   /// whole row truncates to the row and takes it alone.
   func buildGridModel(theme: SquirrelTheme, availWidth fullWidth: CGFloat) {
-    gridRowHeight = stripHeight   // uniform row pitch: strip row and grid rows share one rhythm
     let inset = stripContentInset
     let gap = gridGap
-    let cellPad = labelReserve(theme: theme)
+    let cellPad = theme.digitWidth + labelGap
     let rowW = fullWidth - inset * 2
     // Flat stream, engine order: the strip row's overflow first, then fetched.
     var flat: [(text: String, index: Int)] = []
@@ -1232,50 +1198,10 @@ extension SquirrelPanel {
     }
   }
 
-  private func digitAttributes(theme: SquirrelTheme, highlighted: Bool = false) -> [NSAttributedString.Key: Any] {
-    var attrs = highlighted ? theme.labelHighlightedAttrs : theme.labelAttrs
-    let size = max(theme.labelFont.pointSize, theme.font.pointSize * 0.875)
-    attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
-    if let baseline = attrs[.baselineOffset] as? CGFloat {
-      attrs[.baselineOffset] = baseline - (size - theme.labelFont.pointSize) / 2.5
-    }
-    return attrs
-  }
-
-  func digitLabelWidth(_ n: Int, theme: SquirrelTheme) -> CGFloat {
-    NSAttributedString(string: "\(n)", attributes: digitAttributes(theme: theme)).size().width
-  }
-
-  func labelReserve(theme: SquirrelTheme) -> CGFloat {
-    digitLabelWidth(1, theme: theme) + labelGap
-  }
-
-  /// Plain candidate text, ellipsized to maxWidth when finite. Never contains a label.
-  func truncatedText(_ text: String, attrs: [NSAttributedString.Key: Any], maxWidth: CGFloat) -> NSAttributedString {
-    guard maxWidth < .infinity,
-          NSAttributedString(string: text, attributes: attrs).size().width > maxWidth else {
-      return NSAttributedString(string: text, attributes: attrs)
-    }
-    var lo = 0, hi = text.count
-    while lo < hi {
-      let mid = (lo + hi + 1) / 2
-      let trial = String(text.prefix(mid)) + "…"
-      if NSAttributedString(string: trial, attributes: attrs).size().width <= maxWidth {
-        lo = mid
-      } else {
-        hi = mid - 1
-      }
-    }
-    return NSAttributedString(string: String(text.prefix(lo)) + "…", attributes: attrs)
-  }
-
-  /// Mirror of truncatedText: keeps the TAIL (caret end) with a leading ellipsis —
-  /// for unbounded raw input where the user cares about the most recent keystrokes.
+  /// Keep the most recent input at the caret end, with a leading ellipsis.
   func truncatedTextTail(_ text: String, attrs: [NSAttributedString.Key: Any], maxWidth: CGFloat) -> NSAttributedString {
-    guard maxWidth < .infinity,
-          NSAttributedString(string: text, attributes: attrs).size().width > maxWidth else {
-      return NSAttributedString(string: text, attributes: attrs)
-    }
+    let full = NSAttributedString(string: text, attributes: attrs)
+    guard maxWidth.isFinite, full.size().width > maxWidth else { return full }
     var lo = 0, hi = text.count
     while lo < hi {
       let mid = (lo + hi + 1) / 2
@@ -1321,9 +1247,8 @@ extension SquirrelPanel {
       used += min(pw, pack.preeditCap ?? pw) + 10
     }
     let gap = includeChevron ? collapsedGap(theme: theme) : gridGap
-    let reserve = includeChevron ? nil : labelReserve(theme: theme)
+    let labelWidth = theme.digitWidth + labelGap
     for i in 0..<min(candidates.count, maxColumns) {
-      let labelWidth = reserve ?? (digitLabelWidth(i + 1, theme: theme) + labelGap)
       let cw = labelWidth +
                NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
       let slot = budget - used
@@ -1347,25 +1272,11 @@ extension SquirrelPanel {
   }
 
   func preeditCellContent(theme: SquirrelTheme, cap: CGFloat? = nil) -> NSAttributedString {
-    if let cap, NSAttributedString(string: preedit, attributes: theme.preeditAttrs).size().width > cap {
-      var lo = 0, hi = preedit.count
-      while lo < hi {
-        let mid = (lo + hi + 1) / 2
-        let trial = "…" + String(preedit.suffix(mid))
-        if NSAttributedString(string: trial, attributes: theme.preeditAttrs).size().width <= cap {
-          lo = mid
-        } else {
-          hi = mid - 1
-        }
-      }
-      // selRange highlighting dropped: offsets after head truncation are out of
-      // scope for a pathological case — plain attrs suffice.
-      return NSAttributedString(string: "…" + String(preedit.suffix(lo)), attributes: theme.preeditAttrs)
-    }
-    let line = NSMutableAttributedString(string: preedit, attributes: theme.preeditAttrs)
-    if selRange.length > 0 && selRange.upperBound <= preedit.utf16.count {
-      line.addAttributes(theme.preeditHighlightedAttrs, range: selRange)
-    }
+    let text = truncatedTextTail(preedit, attrs: theme.preeditAttrs, maxWidth: cap ?? .infinity)
+    // Selection offsets refer to the original, untruncated preedit.
+    guard text.string == preedit, selRange.length > 0, selRange.upperBound <= text.length else { return text }
+    let line = NSMutableAttributedString(attributedString: text)
+    line.addAttributes(theme.preeditHighlightedAttrs, range: selRange)
     return line
   }
 
@@ -1385,7 +1296,7 @@ extension SquirrelPanel {
     let n = min(candidates.count, stripVisibleCount)   // only the cells row 0 actually shows
     for i in 0..<n {
       let tw = NSAttributedString(string: candidates[i], attributes: theme.attrs).size().width
-      w += digitLabelWidth(i + 1, theme: theme) + labelGap
+      w += theme.digitWidth + labelGap
       w += min(collapsedCaps[i] ?? tw, tw)
       if i < n - 1 { w += gap }
     }
@@ -1407,7 +1318,7 @@ extension SquirrelPanel {
   // MARK: Assembly
 
   /// Rebuild the unified strip (+ grid when expanded). `transition` = expand/collapse
-  /// boundary: strip cells FLIP-slide to their new spacing, grid rows cascade or fade.
+  /// boundary: strip cells slide to their new spacing as the window reveals the grid.
   func assembleCustomUI(theme: SquirrelTheme, transition: Bool, panelSize: NSSize) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)   // see resizeObserver: no implicit frame animations
@@ -1474,7 +1385,7 @@ extension SquirrelPanel {
     }
     let candCount = candidates.count
     let stripCount = min(candCount, stripVisibleCount)   // row 0 shows only the cells that fit
-    let reserve = expanded ? labelReserve(theme: theme) : 0
+    let reserve = theme.digitWidth + labelGap
     let contents = (0..<stripCount).map {
       truncatedTextTail(candidates[$0], attrs: theme.attrs, maxWidth: collapsedCaps[$0] ?? .infinity)
     }
@@ -1499,14 +1410,12 @@ extension SquirrelPanel {
       // Labels are external sibling views (added by refreshGridSelection); the pill
       // still covers their zone via labelExtent. Strip shows labels only while the
       // pill is on the strip row.
-      cell.labelExtent = selRow == 0 ? digitLabelWidth(i + 1, theme: theme) + labelGap : 0
       cell.content = contents[i]
       // Capped cells keep the reserved slot width (not the truncated text width):
       // the panel stays pinned at the cap instead of collapsing below it.
       let cw = widths[i]
-      let labelWidth = expanded ? reserve : cell.labelExtent
       let left = expanded ? startX + offsets[0][i] : x
-      cell.frame = NSRect(x: left + labelWidth, y: 0,
+      cell.frame = NSRect(x: left + reserve, y: 0,
                           width: cw, height: stripHeight)
       x = cell.frame.maxX + (i < stripCount - 1 ? minimumGap : 0)
       stripRow.addSubview(cell)
@@ -1571,7 +1480,6 @@ extension SquirrelPanel {
         }
         clip.addSubview(rv)
         gridRowViews.append(rv)
-        // eStyle = instant: rows appear with no entrance animation.
       }
     } else if !expanded && transition {
       // Collapsing: keep the rows at FULL opacity — the rising window bottom edge
@@ -1664,8 +1572,7 @@ extension SquirrelPanel {
         return
       }
     }
-    update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates,
-           comments: comments, labels: labels, highlighted: index, page: page, pageSize: pageSize, lastPage: lastPage, update: false)
+    refreshPanel(highlighted: index)
   }
 
   // MARK: Keyboard navigation
@@ -1681,12 +1588,18 @@ extension SquirrelPanel {
     }
     let counts = [stripVisibleCount] + (expanded ? gridCells.map(\.count) : [])
     guard let next = horizontalDestination(row: selRow, col: column, step: horizontalStep, counts: counts) else { return }
-    if next.row == 0 && next.col != index {
-      _ = inputController?.highlightCandidateOnPage(next.col)
+    moveSelection(row: next.row, col: next.col)
+  }
+
+  private func moveSelection(row: Int, col: Int) {
+    if row == 0 && col != index {
+      // Rime refreshes the panel synchronously, including the scroll reset.
+      _ = inputController?.highlightCandidateOnPage(col)
       return
     }
-    selRow = next.row
-    selCol = next.col
+    selRow = row
+    selCol = col
+    // Commit the highlight and scroll together to avoid a frame outside the clip.
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     refreshGridSelection()
@@ -1708,22 +1621,9 @@ extension SquirrelPanel {
       setExpanded(true, target: .below)
       return
     }
-    guard !gridCells.isEmpty else { return }
-    if selRow == 0 {
-      selRow = 1
-      selCol = min(index, gridCells[0].count - 1)   // straight down, same column
-    } else if selRow < gridCells.count {
-      selRow += 1
-      selCol = min(selCol, gridCells[selRow - 1].count - 1)   // columns align; clamp only for a short final row
-    }
-    // One transaction: highlight migration + scroll must commit atomically —
-    // split commits can straddle a vsync and present one frame where the pill
-    // sits on a row still outside the clip (visible as the pill vanishing).
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    refreshGridSelection()
-    ensureGridRowVisible(selRow)
-    CATransaction.commit()
+    guard selRow < gridCells.count else { return }
+    let column = selRow == 0 ? index : selCol
+    moveSelection(row: selRow + 1, col: min(column, gridCells[selRow].count - 1))
   }
 
   func gridKeyUp() {
@@ -1731,33 +1631,20 @@ extension SquirrelPanel {
       setExpanded(false)   // selection back at the strip row: ↑ collapses
       return
     }
-    if selRow == 1 {
-      selRow = 0
-      selCol = min(selCol, stripVisibleCount - 1)   // row 0 may show fewer cells than the page
-      if selCol != index && selCol >= 0 {
-        _ = inputController?.highlightCandidateOnPage(selCol)   // strip position i == candidate i
-      }
-    } else {
-      selRow -= 1
-      selCol = min(selCol, gridCells[selRow - 1].count - 1)
-    }
-    CATransaction.begin()   // same atomic commit as gridKeyDown — see note there
-    CATransaction.setDisableActions(true)
-    refreshGridSelection()
-    ensureGridRowVisible(selRow)
-    CATransaction.commit()
+    let count = selRow == 1 ? stripVisibleCount : gridCells[selRow - 2].count
+    guard count > 0 else { return }
+    moveSelection(row: selRow - 1, col: min(selCol, count - 1))
   }
 
   var gridSelectionActive: Bool { selRow > 0 }
 
   func commitGridSelection() {
-    guard selRow > 0, selRow - 1 < gridCells.count, selCol < gridCells[selRow - 1].count else { return }
-    _ = inputController?.selectGlobalCandidate(gridCells[selRow - 1][selCol].globalIndex)
+    selectGridColumn(selCol)
   }
 
   /// Digit key while the pill is inside the grid: commit column `col` of the selected row.
   func selectGridColumn(_ col: Int) {
-    guard selRow > 0, selRow - 1 < gridCells.count, col < gridCells[selRow - 1].count else { return }
+    guard gridCells.indices.contains(selRow - 1), gridCells[selRow - 1].indices.contains(col) else { return }
     _ = inputController?.selectGlobalCandidate(gridCells[selRow - 1][col].globalIndex)
   }
 
@@ -1772,14 +1659,14 @@ extension SquirrelPanel {
     }
     for (cell, number) in cells {
       cell.digitLabel = nil
-      cell.labelExtent = show ? digitLabelWidth(number, theme: theme) + labelGap : 0
+      cell.labelExtent = show ? theme.digitWidth + labelGap : 0
       if show {
-        let lw = digitLabelWidth(number, theme: theme)
+        let lw = theme.digitWidth
         let label = CellView()
         label.isDigitLabel = true
         label.selectableIndex = nil
         label.content = NSAttributedString(string: "\(number)",
-                                           attributes: digitAttributes(theme: theme, highlighted: cell.highlighted))
+                                           attributes: cell.highlighted ? theme.highlightedDigitAttrs : theme.digitAttrs)
         label.frame = NSRect(x: cell.frame.minX - labelGap - lw, y: 0, width: lw, height: stripHeight)
         parent.addSubview(label)
         cell.digitLabel = label
@@ -1938,7 +1825,7 @@ extension SquirrelPanel {
       let digit = selected.digitLabel?.content
       selected.content = NSAttributedString(string: text.string, attributes: theme.attrs)
       if let digit {
-        selected.digitLabel?.content = NSAttributedString(string: digit.string, attributes: digitAttributes(theme: theme))
+        selected.digitLabel?.content = NSAttributedString(string: digit.string, attributes: theme.digitAttrs)
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + navigationDuration * 0.55) { [weak selected] in
         guard let selected, selected.highlighted else { return }

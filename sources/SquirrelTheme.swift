@@ -138,6 +138,20 @@ final class SquirrelTheme {
     .font: labelFont,
     .baselineOffset: baseOffset + (!vertical ? (font.pointSize - labelFont.pointSize) / 2.5 : 0)
   ]
+  // The horizontal panel uses single, monospaced digits. A theme is replaced
+  // on configuration reload, so its measurement and colors expire together.
+  private(set) lazy var digitAttrs = makeDigitAttrs(from: labelAttrs)
+  private(set) lazy var highlightedDigitAttrs = makeDigitAttrs(from: labelHighlightedAttrs)
+  private(set) lazy var digitWidth = NSAttributedString(string: "1", attributes: digitAttrs).size().width
+
+  private func makeDigitAttrs(from label: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+    var attrs = label
+    let size = max(labelFont.pointSize, font.pointSize * 0.875)
+    attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+    attrs[.baselineOffset] = baseOffset + (font.pointSize - size) / 2.5
+    return attrs
+  }
+
   private(set) lazy var commentAttrs: [NSAttributedString.Key: Any] = [
     .foregroundColor: commentTextColor ?? candidateTextColor,
     .font: commentFont,

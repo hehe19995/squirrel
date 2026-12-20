@@ -28,6 +28,19 @@ final class SquirrelInputController: IMKInputController {
   private var chordDuration: TimeInterval = 0
   private var currentApp: String = ""
 
+  // Sessions are per app. Keep only explicit toggles of options still shared
+  // by the current configuration, preserving them across redeploys.
+  private static var globalOptionNames: [String] = []
+  private static var globalOptionStates: [String: Bool] = [:]
+
+  static func configureGlobalOptions(_ raw: String?) {
+    var seen = Set<String>()
+    globalOptionNames = (raw ?? "").split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty && seen.insert($0).inserted }
+    globalOptionStates = globalOptionStates.filter { seen.contains($0.key) }
+  }
+
   // swiftlint:disable:next cyclomatic_complexity
   override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
     guard let event = event else { return false }
@@ -433,16 +446,6 @@ private extension SquirrelInputController {
     }
   }
 
-  /// Option names listed in `global_options` behave globally: a toggle in one
-  /// app's session is remembered and re-applied to every other app's session on
-  /// activation (each client owns a session, so switch state is per-app by default).
-  private static var globalOptionStates: [String: Bool] = [:]
-
-  private var globalOptionNames: [String] {
-    (NSApp.squirrelAppDelegate.config?.getString("global_options") ?? "")
-      .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-  }
-
   func createSession() {
     let app = client?.bundleIdentifier() ?? {
       SquirrelInputController.unknownAppCnt &+= 1
@@ -496,11 +499,12 @@ private extension SquirrelInputController {
       }
     }
 
-    let watched = globalOptionNames
-    let before = watched.isEmpty ? [:] : Dictionary(uniqueKeysWithValues: watched.map { ($0, rimeAPI.get_option(session, $0)) })
+    let watched = Self.globalOptionNames
+    let before = watched.map { rimeAPI.get_option(session, $0) }
     let handled = rimeAPI.process_key(session, Int32(rimeKeycode), Int32(rimeModifiers))
-    for name in watched where before[name] != rimeAPI.get_option(session, name) {
-      Self.globalOptionStates[name] = rimeAPI.get_option(session, name)   // user toggled: remember globally
+    for (name, previous) in zip(watched, before) {
+      let current = rimeAPI.get_option(session, name)
+      if previous != current { Self.globalOptionStates[name] = current }
     }
 
     if !handled {
@@ -706,7 +710,7 @@ private extension SquirrelInputController {
       panel.position = inputPos
       panel.inputController = self
       panel.update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels,
-                   highlighted: highlighted, page: page, pageSize: pageSize, lastPage: lastPage, update: true)
+                   highlighted: highlighted, page: page, pageSize: pageSize, lastPage: lastPage)
     }
   }
 

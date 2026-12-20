@@ -169,9 +169,11 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   func loadSettings() {
     config = SquirrelConfig()
     if !config!.openBaseConfig() {
+      SquirrelInputController.configureGlobalOptions(nil)
       return
     }
 
+    SquirrelInputController.configureGlobalOptions(config!.getString("global_options"))
     enableNotifications = config!.getString("show_notifications_when") != "never"
     showStatusIcon = config!.getBool("status_icon/show") ?? true
     refreshStatusItem()
