@@ -292,7 +292,6 @@ final class SquirrelPanel: NSPanel {
   }
 
   // Local hover and expansion changes reuse the current engine snapshot.
-  // swiftlint:disable:next cyclomatic_complexity
   private func refreshPanel(highlighted index: Int, previousPage: Int? = nil, prepared: StripPack? = nil) {
     cursorIndex = index
 
@@ -310,9 +309,31 @@ final class SquirrelPanel: NSPanel {
       return
     }
 
-    let theme = view.currentTheme
     currentScreen()
+    let customStrip = linear && !vertical && !candidates.isEmpty
+    if customStrip && expanded && !lastPage, let inputController {
+      gridFetched = inputController.fetchCandidates(from: pageStart + candidates.count, count: gridFetchCount)
+    } else {
+      gridFetched = []
+    }
 
+    view.suppressPills = customStrip
+    // A separate preedit background still needs TextKit's line geometry.
+    if customStrip && (preedit.isEmpty || view.currentTheme.preeditBackgroundColor == nil) {
+      view.drawView(candidateRanges: [], hilightedIndex: -1, preeditRange: .empty,
+                    highlightedPreeditRange: .empty, canPageUp: false, canPageDown: false)
+    } else {
+      prepareTextKit(highlighted: index, customStrip: customStrip)
+    }
+    if let previousPage, page != previousPage && isVisible {
+      slideContent(forward: page > previousPage)
+    }
+    show(customStrip: customStrip, prepared: prepared)
+  }
+
+  // swiftlint:disable:next cyclomatic_complexity
+  private func prepareTextKit(highlighted index: Int, customStrip: Bool) {
+    let theme = view.currentTheme
     let text = NSMutableAttributedString()
     let preeditRange: NSRange
     let highlightedPreeditRange: NSRange
@@ -406,14 +427,6 @@ final class SquirrelPanel: NSPanel {
       text.append(line)
     }
 
-    // Expanded grid: stream the candidates after the current page (no session state mutation).
-    if expanded && !lastPage && !candidates.isEmpty, let inputController {
-      let startIndex = pageStart + candidates.count
-      gridFetched = inputController.fetchCandidates(from: startIndex, count: gridFetchCount)
-    } else {
-      gridFetched = []
-    }
-
     view.textView.textContentStorage?.attributedString = text
     view.textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
 
@@ -426,14 +439,8 @@ final class SquirrelPanel: NSPanel {
     // Keep very tall wrapped text from auto-scrolling past the first line.
     view.textView.scrollToBeginningOfDocument(nil)
 
-    let customStripMode = linear && !vertical && !candidates.isEmpty
-    view.suppressPills = customStripMode   // custom strip draws its own pills
     view.drawView(candidateRanges: candidateRanges, hilightedIndex: index, preeditRange: preeditRange, highlightedPreeditRange: highlightedPreeditRange,
-                  canPageUp: customStripMode ? false : page > 0, canPageDown: customStripMode ? false : !lastPage)
-    if let previousPage, page != previousPage && isVisible {
-      slideContent(forward: page > previousPage)
-    }
-    show(prepared: prepared)
+                  canPageUp: !customStrip && page > 0, canPageDown: !customStrip && !lastPage)
   }
 
   func updateStatus(long longMessage: String, short shortMessage: String) {
@@ -496,8 +503,7 @@ private extension SquirrelPanel {
   }
 
   // swiftlint:disable:next cyclomatic_complexity
-  private func show(prepared: StripPack? = nil) {
-    currentScreen()
+  private func show(customStrip: Bool = false, prepared: StripPack? = nil) {
     let theme = view.currentTheme
     if theme.native || view.darkTheme.available {
       self.appearance = NSApp.effectiveAppearance
@@ -506,35 +512,22 @@ private extension SquirrelPanel {
       self.appearance = NSAppearance(named: .aqua)
     }
 
-    view.textView.textContainerInset = theme.edgeInset
-
-    var textWidth = maxTextWidth()
-    // Measure natural text height before constraining the panel.
-    view.textContainer.size = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
-
-    // Do not let NSTextView shrink the container to the current view width; it can loop or hide text.
-    view.textContainer.widthTracksTextView = false
-    view.textContainer.heightTracksTextView = false
-
-    view.textLayoutManager.ensureLayout(for: view.textLayoutManager.documentRange)
-    view.textView.bounds.origin = .zero
-
-    var contentRect = view.contentRect
-
-    // Compute the largest size possible for a giant panel
-    var naturalPanelSize = NSSize.zero
-    if vertical {
-      naturalPanelSize.width = contentRect.height + theme.edgeInset.height * 2
-      naturalPanelSize.height = contentRect.width + theme.edgeInset.width * 2 + theme.pagingOffset
-    } else {
-      naturalPanelSize.width = contentRect.width + theme.edgeInset.width * 2 + theme.pagingOffset
-      naturalPanelSize.height = contentRect.height + theme.edgeInset.height * 2
+    let needsTextLayout = !customStrip || view.preeditRange.length > 0
+    var textWidth: CGFloat = 0
+    var contentRect = NSRect.zero
+    if needsTextLayout {
+      view.textView.textContainerInset = theme.edgeInset
+      textWidth = maxTextWidth()
+      view.textContainer.size = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+      // Do not let NSTextView shrink the container to the current view width.
+      view.textContainer.widthTracksTextView = false
+      view.textContainer.heightTracksTextView = false
+      view.textLayoutManager.ensureLayout(for: view.textLayoutManager.documentRange)
+      view.textView.bounds.origin = .zero
+      if !customStrip { contentRect = view.contentRect }
     }
 
-    // Horizontal mode: unified custom strip drives measurement directly (TextKit layout
-    // only renders vertical mode / status messages now). Both modes share a width cap; the edge-flip
-    // logic below uses the expanded target height (flip first, then expand).
-    let customStrip = linear && !vertical && !candidates.isEmpty
+    var naturalPanelSize = NSSize.zero
     if customStrip {
       stripHeight = stripLineHeight(theme: theme)
       if expanded {
@@ -549,6 +542,12 @@ private extension SquirrelPanel {
         naturalPanelSize.width = stripPack.width
         naturalPanelSize.height = stripHeight
       }
+    } else if vertical {
+      naturalPanelSize.width = contentRect.height + theme.edgeInset.height * 2
+      naturalPanelSize.height = contentRect.width + theme.edgeInset.width * 2 + theme.pagingOffset
+    } else {
+      naturalPanelSize.width = contentRect.width + theme.edgeInset.width * 2 + theme.pagingOffset
+      naturalPanelSize.height = contentRect.height + theme.edgeInset.height * 2
     }
 
     let maxAllowedWidth = screenRect.width * 0.95
@@ -556,7 +555,7 @@ private extension SquirrelPanel {
 
     let requiresFullScreen = naturalPanelSize.width > maxAllowedWidth || naturalPanelSize.height > maxAllowedHeight
 
-    if requiresFullScreen {
+    if requiresFullScreen && !customStrip {
       // Expand line length before fullscreen scaling to avoid wasting screen space on narrow text.
       let area = contentRect.width * contentRect.height
       let screenRatio = maxAllowedWidth / maxAllowedHeight
@@ -694,17 +693,18 @@ private extension SquirrelPanel {
       contentView!.setBoundsOrigin(.zero)
     }
 
-    view.textView.boundsRotation = 0
-    view.textView.setBoundsOrigin(.zero)
-
     // Subviews must read the post-rotation bounds; Cocoa adjusts the origin and swaps dimensions in vertical mode.
     let subviewFrame = contentView!.bounds
     view.frame = subviewFrame
 
-    var textFrame = subviewFrame
-    textFrame.size.width -= theme.pagingOffset
-    textFrame.origin.x += theme.pagingOffset
-    view.textView.frame = textFrame
+    if needsTextLayout {
+      view.textView.boundsRotation = 0
+      view.textView.setBoundsOrigin(.zero)
+      var textFrame = subviewFrame
+      textFrame.size.width -= theme.pagingOffset
+      textFrame.origin.x += theme.pagingOffset
+      view.textView.frame = textFrame
+    }
 
     if theme.translucency {
       var backFrame = subviewFrame
@@ -771,6 +771,8 @@ private extension SquirrelPanel {
   }
 
   func show(status message: String) {
+    currentScreen()
+    view.suppressPills = false
     let theme = view.currentTheme
     let text = NSMutableAttributedString(string: message, attributes: theme.attrs)
     text.addAttribute(.paragraphStyle, value: theme.paragraphStyle, range: NSRange(location: 0, length: text.length))
