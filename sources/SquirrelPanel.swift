@@ -827,19 +827,17 @@ private extension SquirrelPanel {
 // MARK: - Jelly spring animations
 
 private extension SquirrelPanel {
-  /// Pop-in with a spring wobble, anchored at the top-left corner (near the preedit).
+  /// Grow horizontally from the left edge without changing the panel height.
   func popIn() {
     guard let layer = contentView?.layer else { return }
     let preservedFrame = layer.frame
-    layer.anchorPoint = CGPoint(x: 0, y: 1)
+    layer.anchorPoint = CGPoint(x: 0, y: 0.5)
     layer.frame = preservedFrame
-    let pop = CASpringAnimation(keyPath: "transform.scale")
-    pop.fromValue = 0.85
+    let pop = CABasicAnimation(keyPath: "transform.scale.x")
+    pop.fromValue = 0.4
     pop.toValue = 1.0
-    pop.mass = 1
-    pop.stiffness = 400
-    pop.damping = 20  // damping ratio 0.5 -> fast settle with a visible wobble
-    pop.duration = min(pop.settlingDuration, 0.15)
+    pop.duration = 0.10
+    pop.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.45, 1)
     layer.add(pop, forKey: "jellyPop")
     layer.transform = CATransform3DIdentity
   }
@@ -1241,7 +1239,7 @@ extension SquirrelPanel {
   private func digitAttributes(theme: SquirrelTheme, highlighted: Bool = false) -> [NSAttributedString.Key: Any] {
     var attrs = highlighted ? theme.labelHighlightedAttrs : theme.labelAttrs
     let size = max(theme.labelFont.pointSize, theme.font.pointSize * 0.875)
-    attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+    attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
     if let baseline = attrs[.baselineOffset] as? CGFloat {
       attrs[.baselineOffset] = baseline - (size - theme.labelFont.pointSize) / 2.5
     }
