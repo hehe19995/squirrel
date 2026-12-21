@@ -99,6 +99,23 @@ endif
 
 BUILD_SETTINGS += COMPILER_INDEX_STORE_ENABLE=YES
 
+PANEL_TEST_SOURCES = $(addprefix sources/,BridgingFunctions.swift SquirrelConfig.swift SquirrelTheme.swift \
+	PanelParameters.swift PanelLayout.swift PanelNavigation.swift SquirrelCandidateView.swift \
+	CandidateRenderer.swift GlobalOptions.swift) tests/PanelTests.swift
+
+.PHONY: test-panel bench-panel
+test-panel: $(DERIVED_DATA_PATH)/PanelTests
+	$<
+
+bench-panel: $(DERIVED_DATA_PATH)/PanelTests
+	$< --benchmark
+
+$(DERIVED_DATA_PATH)/PanelTests: $(PANEL_TEST_SOURCES) sources/Squirrel-Bridging-Header.h $(RIME_LIBRARY) Makefile
+	mkdir -p $(DERIVED_DATA_PATH)
+	xcrun swiftc -O -enable-bare-slash-regex -I librime/src -I librime/include \
+		-import-objc-header sources/Squirrel-Bridging-Header.h $(PANEL_TEST_SOURCES) \
+		$(RIME_LIBRARY) -Xlinker -rpath -Xlinker "$(abspath lib)" -o $@
+
 release: $(DEPS_CHECK)
 	mkdir -p $(DERIVED_DATA_PATH)
 	bash package/add_data_files

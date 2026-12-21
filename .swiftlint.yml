@@ -15,6 +15,7 @@ analyzer_rules: # rules run by `swiftlint analyze`
 
 included: # case-sensitive paths to include during linting. `--path` is ignored if present
   - sources
+  - tests
 excluded: # case-sensitive paths to ignore during linting. Takes precedence over `included`
 
 # If true, SwiftLint will not fail if no lintable files are found.
@@ -53,4 +54,3 @@ large_tuple:
   warning: 3
   error: 5
 reporter: "github-actions-logging" # reporter type (xcode, json, csv, checkstyle, codeclimate, junit, html, emoji, sonarqube, markdown, github-actions-logging, summary)
-

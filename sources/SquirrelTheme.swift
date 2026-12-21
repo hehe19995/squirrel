@@ -146,7 +146,7 @@ final class SquirrelTheme {
 
   private func makeDigitAttrs(from label: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
     var attrs = label
-    let size = max(labelFont.pointSize, font.pointSize * 0.875)
+    let size = max(labelFont.pointSize, font.pointSize * PanelMetrics.digitScale)
     attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
     attrs[.baselineOffset] = baseOffset + (font.pointSize - size) / 2.5
     return attrs

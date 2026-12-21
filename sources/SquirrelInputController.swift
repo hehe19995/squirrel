@@ -28,17 +28,10 @@ final class SquirrelInputController: IMKInputController {
   private var chordDuration: TimeInterval = 0
   private var currentApp: String = ""
 
-  // Sessions are per app. Keep only explicit toggles of options still shared
-  // by the current configuration, preserving them across redeploys.
-  private static var globalOptionNames: [String] = []
-  private static var globalOptionStates: [String: Bool] = [:]
+  private static var globalOptions = GlobalOptions()
 
   static func configureGlobalOptions(_ raw: String?) {
-    var seen = Set<String>()
-    globalOptionNames = (raw ?? "").split(separator: ",")
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty && seen.insert($0).inserted }
-    globalOptionStates = globalOptionStates.filter { seen.contains($0.key) }
+    globalOptions.configure(raw)
   }
 
   // swiftlint:disable:next cyclomatic_complexity
@@ -175,43 +168,6 @@ final class SquirrelInputController: IMKInputController {
 
   func selectCandidate(_ index: Int) -> Bool {
     let success = rimeAPI.select_candidate_on_current_page(session, index)
-    if success {
-      rimeUpdate()
-    }
-    return success
-  }
-
-  // MARK: - Expanded candidate grid
-
-  /// Stream candidates starting at a global index without mutating the session's
-  /// page state (unlike change_page). Used to fill the expanded grid below row 1.
-  func fetchCandidates(from startIndex: Int, count: Int) -> [String] {
-    guard session != 0 else { return [] }
-    var iter = RimeCandidateListIterator()
-    var result: [String] = []
-    if rimeAPI.candidate_list_from_index(session, &iter, Int32(startIndex)) {
-      while result.count < count && rimeAPI.candidate_list_next(&iter) {
-        if let text = iter.candidate.text {
-          result.append(String(cString: text).precomposedStringWithCanonicalMapping)
-        }
-      }
-      rimeAPI.candidate_list_end(&iter)
-    }
-    return result
-  }
-
-  /// Select a candidate by its global index (across pages), for grid clicks/keys.
-  func selectGlobalCandidate(_ index: Int) -> Bool {
-    let success = rimeAPI.select_candidate(session, index)
-    if success {
-      rimeUpdate()
-    }
-    return success
-  }
-
-  /// Move the strip highlight without committing, for ←/→ on row 1.
-  func highlightCandidateOnPage(_ index: Int) -> Bool {
-    let success = rimeAPI.highlight_candidate_on_current_page(session, index)
     if success {
       rimeUpdate()
     }
@@ -397,6 +353,38 @@ final class SquirrelInputController: IMKInputController {
   }
 }
 
+// MARK: - Expanded candidate grid
+
+extension SquirrelInputController {
+  /// Stream candidates without changing the session's current page.
+  func fetchCandidates(from startIndex: Int, count: Int) -> [String] {
+    guard session != 0 else { return [] }
+    var iter = RimeCandidateListIterator()
+    var result: [String] = []
+    if rimeAPI.candidate_list_from_index(session, &iter, Int32(startIndex)) {
+      while result.count < count && rimeAPI.candidate_list_next(&iter) {
+        if let text = iter.candidate.text {
+          result.append(String(cString: text).precomposedStringWithCanonicalMapping)
+        }
+      }
+      rimeAPI.candidate_list_end(&iter)
+    }
+    return result
+  }
+
+  func selectGlobalCandidate(_ index: Int) -> Bool {
+    let success = rimeAPI.select_candidate(session, index)
+    if success { rimeUpdate() }
+    return success
+  }
+
+  func highlightCandidateOnPage(_ index: Int) -> Bool {
+    let success = rimeAPI.highlight_candidate_on_current_page(session, index)
+    if success { rimeUpdate() }
+    return success
+  }
+}
+
 private extension SquirrelInputController {
 
   func onChordTimer(_: Timer) {
@@ -471,7 +459,7 @@ private extension SquirrelInputController {
         rimeAPI.set_option(session, key, value)
       }
     }
-    for (key, value) in Self.globalOptionStates {
+    for (key, value) in Self.globalOptions.states {
       rimeAPI.set_option(session, key, value)
     }
     if let reportBundleID = NSApp.squirrelAppDelegate.config?.getBool("unsafe/report_bundleid"), reportBundleID {
@@ -499,12 +487,12 @@ private extension SquirrelInputController {
       }
     }
 
-    let watched = Self.globalOptionNames
+    let watched = Self.globalOptions.names
     let before = watched.map { rimeAPI.get_option(session, $0) }
     let handled = rimeAPI.process_key(session, Int32(rimeKeycode), Int32(rimeModifiers))
     for (name, previous) in zip(watched, before) {
       let current = rimeAPI.get_option(session, name)
-      if previous != current { Self.globalOptionStates[name] = current }
+      Self.globalOptions.record(name, previous: previous, current: current)
     }
 
     if !handled {
@@ -540,13 +528,7 @@ private extension SquirrelInputController {
     }
   }
 
-  // Preserve reserved comment marks when librime requests a UI-only refresh.
-  func rimeUpdate(clearReservedComments: Bool = true) {
-    if clearReservedComments {
-      specialCommentIndices = [:]
-    }
-    rimeConsumeCommittedText()
-
+  func refreshSchema() {
     var status = RimeStatus_stdbool.rimeStructInit()
     if rimeAPI.get_status(session, &status) {
       // swiftlint:disable:next identifier_name
@@ -561,6 +543,15 @@ private extension SquirrelInputController {
       }
       _ = rimeAPI.free_status(&status)
     }
+  }
+
+  // Preserve reserved comment marks when librime requests a UI-only refresh.
+  func rimeUpdate(clearReservedComments: Bool = true) {
+    if clearReservedComments {
+      specialCommentIndices = [:]
+    }
+    rimeConsumeCommittedText()
+    refreshSchema()
 
     var ctx = RimeContext_stdbool.rimeStructInit()
     if rimeAPI.get_context(session, &ctx) {

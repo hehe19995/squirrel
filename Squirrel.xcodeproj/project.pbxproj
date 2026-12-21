@@ -89,6 +89,14 @@
 		B39771252BED899F0093A49B /* SquirrelConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39771242BED899F0093A49B /* SquirrelConfig.swift */; };
 		B39771272BED9B250093A49B /* SquirrelTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39771262BED9B250093A49B /* SquirrelTheme.swift */; };
 		B39771292BEDAF4A0093A49B /* SquirrelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39771282BEDAF4A0093A49B /* SquirrelView.swift */; };
+		1822A1F0ACDD0198AC461101 /* PanelParameters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461100 /* PanelParameters.swift */; };
+		1822A1F0ACDD0198AC461111 /* PanelLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461110 /* PanelLayout.swift */; };
+		1822A1F0ACDD0198AC461121 /* PanelNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461120 /* PanelNavigation.swift */; };
+		1822A1F0ACDD0198AC461131 /* PanelAnimation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461130 /* PanelAnimation.swift */; };
+		1822A1F0ACDD0198AC461141 /* SquirrelCandidateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461140 /* SquirrelCandidateView.swift */; };
+		1822A1F0ACDD0198AC461151 /* CandidateRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461150 /* CandidateRenderer.swift */; };
+		1822A1F0ACDD0198AC461161 /* PanelTextKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461160 /* PanelTextKit.swift */; };
+		1822A1F0ACDD0198AC461171 /* GlobalOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1822A1F0ACDD0198AC461170 /* GlobalOptions.swift */; };
 		B397712B2BEE4C160093A49B /* SquirrelPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B397712A2BEE4C160093A49B /* SquirrelPanel.swift */; };
 		B397712D2BEEB39D0093A49B /* InputSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B397712C2BEEB39D0093A49B /* InputSource.swift */; };
 		B397712F2BEECBED0093A49B /* Main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B397712E2BEECBED0093A49B /* Main.swift */; };
@@ -308,6 +316,14 @@
 		B39771242BED899F0093A49B /* SquirrelConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelConfig.swift; path = sources/SquirrelConfig.swift; sourceTree = "<group>"; };
 		B39771262BED9B250093A49B /* SquirrelTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelTheme.swift; path = sources/SquirrelTheme.swift; sourceTree = "<group>"; };
 		B39771282BEDAF4A0093A49B /* SquirrelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelView.swift; path = sources/SquirrelView.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461100 /* PanelParameters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PanelParameters.swift; path = sources/PanelParameters.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461110 /* PanelLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PanelLayout.swift; path = sources/PanelLayout.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461120 /* PanelNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PanelNavigation.swift; path = sources/PanelNavigation.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461130 /* PanelAnimation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PanelAnimation.swift; path = sources/PanelAnimation.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461140 /* SquirrelCandidateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelCandidateView.swift; path = sources/SquirrelCandidateView.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461150 /* CandidateRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CandidateRenderer.swift; path = sources/CandidateRenderer.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461160 /* PanelTextKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PanelTextKit.swift; path = sources/PanelTextKit.swift; sourceTree = "<group>"; };
+		1822A1F0ACDD0198AC461170 /* GlobalOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = sources/GlobalOptions.swift; sourceTree = "<group>"; };
 		B397712A2BEE4C160093A49B /* SquirrelPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelPanel.swift; path = sources/SquirrelPanel.swift; sourceTree = "<group>"; };
 		B397712C2BEEB39D0093A49B /* InputSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InputSource.swift; path = sources/InputSource.swift; sourceTree = "<group>"; };
 		B397712E2BEECBED0093A49B /* Main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Main.swift; path = sources/Main.swift; sourceTree = "<group>"; };
@@ -343,6 +359,14 @@
 				B397712C2BEEB39D0093A49B /* InputSource.swift */,
 				B397712E2BEECBED0093A49B /* Main.swift */,
 				B39771262BED9B250093A49B /* SquirrelTheme.swift */,
+				1822A1F0ACDD0198AC461100 /* PanelParameters.swift */,
+				1822A1F0ACDD0198AC461110 /* PanelLayout.swift */,
+				1822A1F0ACDD0198AC461120 /* PanelNavigation.swift */,
+				1822A1F0ACDD0198AC461130 /* PanelAnimation.swift */,
+				1822A1F0ACDD0198AC461140 /* SquirrelCandidateView.swift */,
+				1822A1F0ACDD0198AC461150 /* CandidateRenderer.swift */,
+				1822A1F0ACDD0198AC461160 /* PanelTextKit.swift */,
+				1822A1F0ACDD0198AC461170 /* GlobalOptions.swift */,
 				B397712A2BEE4C160093A49B /* SquirrelPanel.swift */,
 				B39771282BEDAF4A0093A49B /* SquirrelView.swift */,
 				B39771242BED899F0093A49B /* SquirrelConfig.swift */,
@@ -613,6 +637,14 @@
 				B39771252BED899F0093A49B /* SquirrelConfig.swift in Sources */,
 				B397712F2BEECBED0093A49B /* Main.swift in Sources */,
 				B397712D2BEEB39D0093A49B /* InputSource.swift in Sources */,
+				1822A1F0ACDD0198AC461101 /* PanelParameters.swift in Sources */,
+				1822A1F0ACDD0198AC461111 /* PanelLayout.swift in Sources */,
+				1822A1F0ACDD0198AC461121 /* PanelNavigation.swift in Sources */,
+				1822A1F0ACDD0198AC461131 /* PanelAnimation.swift in Sources */,
+				1822A1F0ACDD0198AC461141 /* SquirrelCandidateView.swift in Sources */,
+				1822A1F0ACDD0198AC461151 /* CandidateRenderer.swift in Sources */,
+				1822A1F0ACDD0198AC461161 /* PanelTextKit.swift in Sources */,
+				1822A1F0ACDD0198AC461171 /* GlobalOptions.swift in Sources */,
 				B397712B2BEE4C160093A49B /* SquirrelPanel.swift in Sources */,
 				B38E9B912BE9AE1E0036ABEF /* SquirrelApplicationDelegate.swift in Sources */,
 				B39771272BED9B250093A49B /* SquirrelTheme.swift in Sources */,
