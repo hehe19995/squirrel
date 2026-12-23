@@ -41,6 +41,16 @@ UI风格借鉴了**微信输入法**的设计
 
 目前决定接受这个限制, 换取一次排好整批候选, 滚动时列位置不变, 暂不做分批追加或虚拟列表. 
 
+### 用户词库同步
+
+不走 Git——`*.userdb` 是个人学习数据，放自己的 filebrowser（阿里云 VPS）上。用 Rime 官方的跨设备同步机制（`Squirrel --sync`）：每台机器把自己的词库快照写到 `~/Library/Rime/sync/<installation_id>/`，并合并其他机器的快照，互不覆盖。快照还附带全部 `*.yaml` / `custom_phrase.txt`，配置跟着一起备份。
+
+- 脚本：`scripts/rime-sync.sh`（传输走 SSH + tar 流，写进 filebrowser 存储根目录，网页端也能看到）
+- 配置：`~/Library/Rime/rime-sync.env`（SSH 目标/跳板/远端路径，不进仓库）
+- 定时：`scripts/rime-sync.sh install` 注册 launchd 任务，每天 21:00 跑；睡眠错过会唤醒后补跑；日志在 `~/Library/Logs/rime-sync.log`
+- 手动跑：`scripts/rime-sync.sh once`；卸载：`scripts/rime-sync.sh uninstall`
+- 新机器接入：装松鼠 → 配 `rime-sync.env` → `once` 拉一遍 → `install` 挂定时
+
 ## 剩余问题
 
 - 过长的候选词会被截断, 按微信输入法一样改grid布局还是...怎么做还没想好
